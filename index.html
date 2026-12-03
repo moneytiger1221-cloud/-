@@ -151,8 +151,8 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
   var mem = {}, db = null, early = [];
   /* 項目ごとの「この端末でいつ変えたか」(mt) と「最後にスプシで見た値」(base)。
      同じ IndexedDB に、ふつうの項目と混ざらない名前で置く */
-  var MT = '\u0001m:', BS = '\u0001b:', meta = {};
-  var readKeys = {}, started = false;
+  var MT = '\u0001m:', BS = '\u0001b:', JN = '\u0001j:', meta = {};
+  var readKeys = {}, started = false, stale = {};
   var me = Math.random().toString(36).slice(2);
   var bc = null; try { bc = new BroadcastChannel('juku_ls'); } catch (e) {}
   function LS() { try { return window.localStorage; } catch (e) { return null; } }
@@ -185,6 +185,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
     setItem: function (k, v) {
       k = String(k); v = String(v);
       if (!db) { LS().setItem(k, v); return; }
+      if (stale[k]) return;   // 古い画面からの書き戻しは捨てる（下の remoteChanged）
       if (mem[k] === v) return;
       mem[k] = v; put(k, v); touch(k); tell(k, v);
       if (SYNC.role) SYNC.soon();
@@ -192,6 +193,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
     removeItem: function (k) {
       k = String(k);
       if (!db) { var l = LS(); if (l) l.removeItem(k); return; }
+      if (stale[k]) return;
       if (!Object.prototype.hasOwnProperty.call(mem, k)) return;
       delete mem[k]; put(k, null); touch(k); tell(k, null);
       if (SYNC.role) SYNC.soon();
@@ -337,14 +339,16 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
     return mineNewer ? M : R;      // 同じところを両方変えた：あとから変えたほう
   }
   function parse(s) { if (s === null || s === undefined) return undefined; try { return JSON.parse(s); } catch (e) { return { __raw: s }; } }
-  function mergeStr(b, m, r, mt, rt) {
+  function mergeStr(b, m, r, mt, rt, joined) {
     if (m === r) return m;
     if (b === m) return r;
     if (b === r) return m;
     /* 一度もスプシで見ていない項目（この端末が初めて加わったとき・久しぶりに開いた古い端末）は、
        スプシ側をそのまま採る。混ぜると「この端末にしか無いもの」が足されてしまい、
        別の端末で消した先生・変えたチームやリーダーが古い中身で生き返る（2026-11-28 YSボードで起きた） */
-    if (b === null && r !== null) return r;
+    /* ただし「この端末がもうこのまとまりの同期に加わっている」なら、b が無いのは
+       この端末で新しく作った項目なので、スプシ側で上書きしない（送った直後に変えた分が消えていた） */
+    if (!joined && b === null && r !== null) return r;
     var mineNewer = (mt || '') > (rt || '');
     var B = parse(b), M = parse(m), R = parse(r);
     if (M === undefined || R === undefined || (M && M.__raw !== undefined) || (R && R.__raw !== undefined)) return mineNewer ? m : r;
@@ -388,7 +392,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
       if (!d || !d.ok) throw new Error((d && d.error) || '読み込めません');
       var remote = {};
       try { remote = (JSON.parse(d.data || '{}') || {}).kv || {}; } catch (e) {}
-      var keys = {}, changed = [], dirty = false;
+      var keys = {}, changed = [], dirty = false, joined = !!meta[JN + g];
       Object.keys(mem).forEach(function (k) { if (grp(k) === g) keys[k] = 1; });
       Object.keys(remote).forEach(function (k) { if (grp(k) === g) keys[k] = 1; });
       Object.keys(meta).forEach(function (mk) { if (mk.indexOf(BS) === 0 && grp(mk.slice(BS.length)) === g) keys[mk.slice(BS.length)] = 1; });
@@ -396,12 +400,13 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
         // 無い＝null。一度もスプシで見ていない項目は「前は無かった」とみなす（片方にしか無ければ、それを残す）
         var b = meta[BS + k] == null ? null : meta[BS + k], m = Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null;
         var re = remote[k], r = re ? re.v : null;
-        var v = mergeStr(b, m, r, meta[MT + k], re && re.t);
+        var v = mergeStr(b, m, r, meta[MT + k], re && re.t, joined);
         if (v !== m) { setLocal(k, v, r); changed.push(k); }
         else if (meta[BS + k] !== r) { meta[BS + k] = r; put(BS + k, r); }
         if (v !== r) dirty = true;
       });
       if (changed.length) remoteChanged(changed);
+      if (!joined) { meta[JN + g] = nowIso(); put(JN + g, meta[JN + g]); }   // このまとまりの同期に加わった
       if (!dirty) return false;
       var kv = {};
       Object.keys(keys).forEach(function (k) {   // 消した項目も null で送る（別の端末でも消えるように）
@@ -445,9 +450,15 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
   var reloadT = null;
   function remoteChanged(keys) {
     if (!started) return;
-    if (!keys.some(function (k) { return readKeys[k]; })) return;
+    var hit = keys.filter(function (k) { return readKeys[k]; });
+    if (!hit.length) return;
     if (document.querySelector('iframe')) return;
-    clearTimeout(reloadT); reloadT = setTimeout(function () { location.reload(); }, 400);
+    /* このページは古い中身を画面に持っている。読み直すまでにツールがその古い中身を保存し直すと、
+       「この端末の新しい変更」として扱われ、別の端末の変更を上書きしてスプシにまで広がる
+       （統合版を開きっぱなしのパソコンで、スマホの変更が消えた原因）。
+       なので、読み直すまでそのページからの書き込みは捨て、すぐに読み直す */
+    hit.forEach(function (k) { stale[k] = 1; });
+    clearTimeout(reloadT); reloadT = setTimeout(function () { location.reload(); }, 50);
   }
   /* 画面の隅に同期の状態を出す（最上位のページだけ） */
   function badge() {
@@ -616,12 +627,12 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
    file:// の同一オリジンなので localStorage も従来どおり共有される
    （コマ組ツールが成績・アンケート・YSのデータを参照する仕組みもそのまま動く）。 */
 const TOOLS=[
-  {k:'koma',   label:'コマ組',     src:'komawari.html?v=202611282205'},
-  {k:'grade',  label:'成績',       src:'grade-tracker.html?v=202611282205'},
-  {k:'survey', label:'アンケート', src:'survey-app.html?v=202611282205'},
-  {k:'ys',     label:'YSボード',   src:'ys-board-sync.html?v=202611282205'},
-  {k:'ss',     label:'SS',         src:'ss-tracker.html?v=202611282205'},
-  {k:'shinro', label:'進路',       src:'shinro.html?v=202611282205'},
+  {k:'koma',   label:'コマ組',     src:'komawari.html?v=202612031200'},
+  {k:'grade',  label:'成績',       src:'grade-tracker.html?v=202612031200'},
+  {k:'survey', label:'アンケート', src:'survey-app.html?v=202612031200'},
+  {k:'ys',     label:'YSボード',   src:'ys-board-sync.html?v=202612031200'},
+  {k:'ss',     label:'SS',         src:'ss-tracker.html?v=202612031200'},
+  {k:'shinro', label:'進路',       src:'shinro.html?v=202612031200'},
   /* 取込センターだけは中身をここに直接書く（iframeではない） */
   {k:'import', label:'取込',       local:true}
 ];
@@ -1569,7 +1580,7 @@ show(init);
    （保存したデータはサイトごとなので、?v= が付いても外れても同じものが見える。
      取り込み直しは起きない） */
 (function(){
-  var MINE = '202611282205';
+  var MINE = '202612031200';
   /* 読み直しのために付いた ?v=… を、見た目から外す */
   try{
     if(/[?&]v=/.test(location.search) && history.replaceState)
