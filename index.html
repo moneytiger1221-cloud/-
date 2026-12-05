@@ -627,12 +627,12 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
    file:// の同一オリジンなので localStorage も従来どおり共有される
    （コマ組ツールが成績・アンケート・YSのデータを参照する仕組みもそのまま動く）。 */
 const TOOLS=[
-  {k:'koma',   label:'コマ組',     src:'komawari.html?v=202612031200'},
-  {k:'grade',  label:'成績',       src:'grade-tracker.html?v=202612031200'},
-  {k:'survey', label:'アンケート', src:'survey-app.html?v=202612031200'},
-  {k:'ys',     label:'YSボード',   src:'ys-board-sync.html?v=202612031200'},
-  {k:'ss',     label:'SS',         src:'ss-tracker.html?v=202612031200'},
-  {k:'shinro', label:'進路',       src:'shinro.html?v=202612031200'},
+  {k:'koma',   label:'コマ組',     src:'komawari.html?v=202612051200'},
+  {k:'grade',  label:'成績',       src:'grade-tracker.html?v=202612051200'},
+  {k:'survey', label:'アンケート', src:'survey-app.html?v=202612051200'},
+  {k:'ys',     label:'YSボード',   src:'ys-board-sync.html?v=202612051200'},
+  {k:'ss',     label:'SS',         src:'ss-tracker.html?v=202612051200'},
+  {k:'shinro', label:'進路',       src:'shinro.html?v=202612051200'},
   /* 取込センターだけは中身をここに直接書く（iframeではない） */
   {k:'import', label:'取込',       local:true}
 ];
@@ -883,6 +883,8 @@ function detectKind(name, head){
   if(/^student.*\.csv$/i.test(n)) return 'student';
   if(/^teacher.*\.csv$/i.test(n)) return 'teacher';
   if(/^report21_/i.test(n) && /\.(xlsx?|csv)$/i.test(n)) return 'survey';   /* 生徒アンケート（帳票21） */
+  /* 全校舎まとめのアンケート（例「中高生アンケート_2026.2学期_新潟_神奈川…xlsx」）。xlsxは中身の見出しで見分けられないので名前で */
+  if(/アンケート/.test(n) && /\.(xlsx?|csv)$/i.test(n)) return /小学/.test(n) ? 'elem' : 'survey';
   if(/成績進捗.*\.xlsx?$/i.test(n)) return 'ss';
   if(/貢献/.test(n) && /\.pdf$/i.test(n)) return 'kouken';
   if(/打診値/.test(n) && /\.pdf$/i.test(n)) return 'dashin';
@@ -897,6 +899,9 @@ function detectKind(name, head){
 }
 /* 学期を推測する。ファイル名の日付が使えればそれ、無ければ今日。 */
 function guessTerm(name, kind){
+  /* ファイル名に「2026.2学期」のように学期が書いてあれば、それを使う */
+  const t = String(name||'').match(/(20\d\d)\s*(?:年度)?[-_.\s]?\s*([1-3])\s*学期/);
+  if(t) return t[1]+'年度'+t[2]+'学期';
   const m = String(name||'').match(/(20\d\d)[-_./]?(\d{2})[-_./]?(\d{2})/);
   const d = m ? new Date(+m[1], +m[2]-1, +m[3]) : new Date();
   return JUKU_TERM.want(kind==='survey' ? 'survey' : 'koma', d);
@@ -1580,7 +1585,7 @@ show(init);
    （保存したデータはサイトごとなので、?v= が付いても外れても同じものが見える。
      取り込み直しは起きない） */
 (function(){
-  var MINE = '202612031200';
+  var MINE = '202612051200';
   /* 読み直しのために付いた ?v=… を、見た目から外す */
   try{
     if(/[?&]v=/.test(location.search) && history.replaceState)

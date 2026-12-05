@@ -1923,6 +1923,22 @@ async function onSurveyFile(input, term){
       if(res.skipped) toast(`✅ ${term||curTerm()} の回答 ${res.recs.length} 件を取り込みました（未回答の ${res.skipped} 行は除外）`);
       input.value=""; return;
     }
+    /* 2026年2学期の全校舎まとめ（シート＝校舎、見出しは9行目あたり）。自分の校舎のシートだけ読む */
+    if(!/\.csv$/i.test(file.name)){
+      const names=await xlsxSheetNames(buf);
+      if(names.length>2 && regionHeaderRow(raw)<0){
+        const cand=names.filter(n=>!/^(目次|シート\d*|Sheet\d*)$/i.test(n.trim()));
+        const probeName=(state.campus && cand.includes(state.campus)) ? state.campus : cand[0];
+        const probe=probeName ? await parseXLSX(buf, probeName) : [];
+        if(regionHeaderRow(probe)>=0){
+          if(state.campus && cand.includes(state.campus)){ importRegionSheet(probe, state.campus, term); input.value=""; return; }
+          /* 校舎がまだ決まっていなければ選んでもらう（選んだシートだけ読む） */
+          state.err="";
+          state.modal={ type:"pickCampus", list:cand, cnt:{}, sheetBook:{ buf, term } };
+          render(); input.value=""; return;
+        }
+      }
+    }
     const headers=raw[0]||[];
     const tcCols=headers.reduce((a,h,i)=>{ if(String(h).includes("先生コード"))a.push(i); return a; },[]);
     if(!tcCols.length) throw new Error("「先生コード」列が見つかりません");
@@ -2005,6 +2021,47 @@ function report21Records(sheets){
   });
   return { recs, skipped, newTeachers };
 }
+/* ── 全校舎まとめの形（2026年2学期〜「中高生アンケート_学期_地域…xlsx」）──
+   シートが校舎ごと。上に注意書きがあり、9行目あたりに「校舎番号・タイムスタンプ・通っている校舎・お名前・学年・
+   （フロアの列）・先生コード・科目・①〜④・⑤・理由・続けて…」の見出しが来る。先生ごとのかたまりが横に並び、
+   最後の「理由」の次の列に、生徒からの一言が入る。1行＝生徒1人。 */
+function regionHeaderRow(rows){
+  for(let i=0;i<Math.min(rows.length,20);i++){
+    const r=(rows[i]||[]).map(x=>String(x||"").trim());
+    if(r.includes("通っている校舎") && r.some(x=>x.includes("先生コード"))) return i;
+  }
+  return -1;
+}
+function regionRecords(rows, campus){
+  const h=regionHeaderRow(rows); if(h<0) return [];
+  const head=(rows[h]||[]).map(x=>String(x||"").trim());
+  const ci=f=>head.findIndex(f);
+  const cName=ci(x=>x.includes("お名前")), cGrade=ci(x=>x.startsWith("あなたの学年")), cTime=ci(x=>x==="タイムスタンプ");
+  const tcCols=head.reduce((a,x,i)=>{ if(x.includes("先生コード")) a.push(i); return a; },[]);
+  let lastReason=-1; head.forEach((x,i)=>{ if(x.includes("理由")) lastReason=i; });
+  const msgCol=lastReason>=0 ? lastReason+1 : head.length;
+  const v=(row,i)=>i>=0?String(row[i]==null?"":row[i]).trim():"";
+  const recs=[];
+  rows.slice(h+1).forEach(row=>{
+    const name=v(row,cName); if(!name) return;
+    const studentMsg=v(row,msgCol);
+    tcCols.forEach(base=>{
+      const tc=v(row,base); if(!tc) return;
+      const q=[2,3,4,5,6].map(o=>v(row,base+o));
+      if(!q.some(Boolean)) return;
+      recs.push({ id:0, campus, studentName:name, grade:v(row,cGrade), school:"",
+        teacherCode:normCode(tc), subject:v(row,base+1),
+        q1:q[0], q2:q[1], q3:q[2], q4:q[3], q5:q[4],
+        comment:v(row,base+7), studentMsg, answeredAt:v(row,cTime) });
+    });
+  });
+  return recs;
+}
+function importRegionSheet(rows, campus, term){
+  const recs=regionRecords(rows, campus);
+  if(!recs.length){ state.err="読み込みエラー: "+campus+" のシートに回答が見つかりません"; render(); return; }
+  applyImportedRecords(recs, campus, term);
+}
 /* 取り込んだ回答を「1校舎ぶんだけ」に絞って保存する。
    ここでメモリ（state.allRecords）も絞るのが大事。絞らないと、あとの保存で
    他校舎ぶんまで localStorage に書き戻されて容量があふれる。 */
@@ -2045,9 +2102,16 @@ function filterCampusList(q){
   const none=document.getElementById("campusNone");
   if(none) none.style.display = shown ? "none" : "";
 }
-function pickCampus(c){
+async function pickCampus(c){
   const m=state.modal; if(!m||m.type!=="pickCampus") return;
-  const recs=m.pending, term=m.term; state.modal=null;
+  state.modal=null;
+  if(m.sheetBook){   /* 全校舎まとめのファイル：選んだ校舎のシートだけ読む */
+    state.err="読み込み中…"; render();
+    try{ importRegionSheet(await parseXLSX(m.sheetBook.buf, c), c, m.sheetBook.term); }
+    catch(err){ state.err="読み込みエラー: "+err.message; render(); }
+    return;
+  }
+  const recs=m.pending, term=m.term;
   applyImportedRecords(recs, c, term);
 }
 function onTeacherFile(input){
@@ -3168,7 +3232,7 @@ function renderModal(){
       style="width:100%;text-align:left;padding:11px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;${
         big?"border:2px solid #059669;background:#ecfdf5":"border:1px solid #e2e8f0"}">
       <span style="font-weight:600">${esc(c)}</span>
-      <span style="color:#94a3b8;font-size:12px">${m.cnt[c]||0} 件</span></button>`;
+      <span style="color:#94a3b8;font-size:12px">${m.cnt[c]!=null? m.cnt[c]+" 件" : ""}</span></button>`;
     /* 前に選んでいた校舎がこのファイルにも入っていたら、探さずに押せるように上に出す */
     const same = state.campus && m.list.indexOf(state.campus)>=0 ? state.campus : "";
     el.innerHTML=`<div class="modal-bg"><div class="modal" style="max-width:380px" onclick="event.stopPropagation()">
