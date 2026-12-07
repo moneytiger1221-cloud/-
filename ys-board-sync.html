@@ -13722,6 +13722,15 @@ var JUKU_SYNC = (function(){
     if (key >= 722 && key <= 1221) return nendo + "\u5E74\u5EA62\u5B66\u671F";
     return nendo + "\u5E74\u5EA63\u5B66\u671F";
   }
+  /* その日を含む学期の始まり（被りを比べる範囲の頭）。2学期は授業の始まる9/1から（夏期講習のぶんは入れない） */
+  function termStartOf(s) {
+    const m = String(s || "").match(/(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+    if (!m) return "";
+    const t = termOfDate(s), nendo = +t.slice(0, 4);
+    if (/1\u5B66\u671F$/.test(t)) return nendo + "-04-01";
+    if (/2\u5B66\u671F$/.test(t)) return nendo + "-09-01";
+    return nendo + "-12-22";
+  }
   /* 記録の日付を "yyyy-mm-dd" にそろえる（期間指定の比較用）。読めなければ "" */
   function ymdOf(s) {
     const m = String(s || "").match(/(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
@@ -14055,26 +14064,46 @@ var JUKU_SYNC = (function(){
       }
       return getSemesterInfo();
     };
-    const invalidDupeIds = (0, import_react.useMemo)(() => {
+    /* ===== 被りの判定 =====
+       ポイントになるのは集計期間（例：全体会議で周知した 10/26〜）に聞いた名前だけ。
+       ただし被りは学期の頭（2学期は9/1）から比べる。周知前（9/1〜10/25）に誰かが聞いていた名前を
+       期間内に別の先生が聞いても、どちらのチームにもノーカン。期間内どうしの被りは、先に聞いた先生だけ有効。 */
+    const scopeStart = filterTerm === "custom" && periodStart ? termStartOf(periodStart) : "";
+    const inScope = (d) => scopeStart ? d >= scopeStart && (!periodEnd || d <= periodEnd) : inPeriod(d);
+    const firstInScope = (r) => datesOf(r).find(inScope) || "";
+    const isBeforePeriod = (d) => !!scopeStart && !!d && d < periodStart;
+    const dupeAnalysis = (0, import_react.useMemo)(() => {
+      const scoped = filterTerm === "all" ? records : records.filter((r) => datesOf(r).some(inScope));
       const groups = {};
-      termRecords.forEach((r) => {
+      scoped.forEach((r) => {
         const key = `${r.studentName}|||${r.referralName}`;
         if (!groups[key]) groups[key] = [];
         groups[key].push(r);
       });
-      const invalid = /* @__PURE__ */ new Set();
-      Object.values(groups).forEach((recs) => {
-        const teacherIds = new Set(recs.map((r) => r.teacherId).filter(Boolean));
-        if (recs.length < 2 || teacherIds.size < 2) return;
+      const invalid = /* @__PURE__ */ new Set(), list = [];
+      Object.entries(groups).forEach(([key, recs]) => {
         const sorted = [...recs].sort((a, b) => {
-          const da = firstInPeriod(a), db = firstInPeriod(b);
+          const da = firstInScope(a), db = firstInScope(b);
           if (da !== db) return da < db ? -1 : 1;
           return a.id - b.id;
         });
+        const inPer = sorted.filter((r) => datesOf(r).some(inPeriod));
+        if (!inPer.length) return;
+        const teacherIds = new Set(sorted.map((r) => r.teacherId).filter(Boolean));
+        const [studentName, referralName] = key.split("|||");
+        if (isBeforePeriod(firstInScope(sorted[0]))) {
+          /* 周知前に聞いていた名前：期間内に聞いたぶんは全部ノーカン（同じ先生が聞き直した場合も） */
+          inPer.forEach((r) => invalid.add(r.id));
+          if (sorted.length >= 2 && teacherIds.size >= 2) list.push({ kind: "pre", studentName, referralName, records: sorted });
+          return;
+        }
+        if (sorted.length < 2 || teacherIds.size < 2) return;
         sorted.slice(1).forEach((r) => invalid.add(r.id));
+        list.push({ kind: "dupe", studentName, referralName, records: sorted });
       });
-      return invalid;
-    }, [termRecords, filterTerm, periodStart, periodEnd]);
+      return { invalid, groups: list };
+    }, [records, filterTerm, periodStart, periodEnd]);
+    const invalidDupeIds = dupeAnalysis.invalid;
     const teamPoints = (0, import_react.useMemo)(() => {
       const pts = { A: 0, B: 0, J: 0, M: 0 };
       termRecords.forEach((r) => {
@@ -14097,25 +14126,8 @@ var JUKU_SYNC = (function(){
       };
     }), [teachers, termRecords, invalidDupeIds]);
     const [searchQuery, setSearchQuery] = (0, import_react.useState)("");
-    const duplicateGroups = (0, import_react.useMemo)(() => {
-      const groups = {};
-      termRecords.forEach((r) => {
-        const key = `${r.studentName}|||${r.referralName}`;
-        if (!groups[key]) groups[key] = [];
-        groups[key].push(r);
-      });
-      return Object.entries(groups).map(([key, recs]) => {
-        const teacherIds = new Set(recs.map((r) => r.teacherId).filter(Boolean));
-        if (recs.length < 2 || teacherIds.size < 2) return null;
-        const sorted = [...recs].sort((a, b) => {
-          const da = firstInPeriod(a), db = firstInPeriod(b);
-          if (da !== db) return da < db ? -1 : 1;
-          return a.id - b.id;
-        });
-        const [studentName, referralName] = key.split("|||");
-        return { studentName, referralName, records: sorted };
-      }).filter(Boolean);
-    }, [termRecords, filterTerm, periodStart, periodEnd]);
+    const duplicateGroups = dupeAnalysis.groups;
+    const laterDupes = duplicateGroups.filter((g) => g.kind === "dupe");
     const [filterSchool, setFilterSchool] = (0, import_react.useState)("all");
     const [filterGrade, setFilterGrade] = (0, import_react.useState)("all");
     const [filterStaff, setFilterStaff] = (0, import_react.useState)("all");
@@ -15229,7 +15241,11 @@ ${mPts}pt${mGoal}
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { fontSize: 12, color: "#64748b", marginBottom: 12, lineHeight: 1.6 }, children: [
             "\u540C\u3058\u5728\u587E\u751F\u304B\u3089\u540C\u3058\u540D\u524D\u3092\u8907\u6570\u306E\u5148\u751F\u304C\u805E\u3044\u3066\u3044\u308B\u30B1\u30FC\u30B9\u3067\u3059\u3002",
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("br", {}),
-            "\u5148\u306B\u805E\u3044\u305F\u5148\u751F\u306E\u307F\u30DD\u30A4\u30F3\u30C8\u6709\u52B9\u3002\u5F8C\u767A\u5206\u306F\u524A\u9664\u3067\u304D\u307E\u3059\u3002"
+            "\u5148\u306B\u805E\u3044\u305F\u5148\u751F\u306E\u307F\u30DD\u30A4\u30F3\u30C8\u6709\u52B9\u3002\u5F8C\u767A\u5206\u306F\u524A\u9664\u3067\u304D\u307E\u3059\u3002",
+            scopeStart && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("br", {}),
+              `集計期間（${periodStart.slice(5).split("-").map(Number).join("/")}〜）より前に「${scopeStart.slice(5).split("-").map(Number).join("/")}〜」で誰かが聞いていた名前は、期間内に別の先生が聞いてもどちらのチームにもノーカンです。`
+            ] })
           ] }),
           duplicateGroups.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { textAlign: "center", color: "#334155", fontSize: 13, padding: "40px 0" }, children: "\u88AB\u308A\u306F\u3042\u308A\u307E\u305B\u3093 \u{1F389}" }) : duplicateGroups.map((g, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { background: "#0f172a", borderRadius: 12, padding: 14, marginBottom: 12, border: "1px solid #1e293b" }, children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 2 }, children: [
@@ -15239,14 +15255,16 @@ ${mPts}pt${mGoal}
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { marginTop: 8 }, children: g.records.map((r, idx) => {
               const t = teachers.find((t2) => t2.id === r.teacherId);
-              const isFirst = idx === 0;
-              return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 6, padding: "6px 8px", borderRadius: 8, marginBottom: 4, background: isFirst ? "#052e16" : "#1e1010", border: `1px solid ${isFirst ? "#166534" : "#7c1d1d"}` }, children: [
-                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontSize: 9, fontWeight: 700, color: isFirst ? "#4ade80" : "#f87171", flexShrink: 0, borderRadius: 4, padding: "1px 5px", background: isFirst ? "#022c22" : "#2d0a0a" }, children: isFirst ? "\u6709\u52B9" : "\u88AB\u308A" }),
+              const pre = g.kind === "pre", before = pre && isBeforePeriod(firstInScope(r));
+              const isFirst = !pre && idx === 0;
+              const tag = pre ? before ? "\u5468\u77E5\u524D" : "\u30CE\u30FC\u30AB\u30F3" : isFirst ? "\u6709\u52B9" : "\u88AB\u308A";
+              return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 6, padding: "6px 8px", borderRadius: 8, marginBottom: 4, background: isFirst ? "#052e16" : before ? "#111827" : "#1e1010", border: `1px solid ${isFirst ? "#166534" : before ? "#334155" : "#7c1d1d"}` }, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontSize: 9, fontWeight: 700, color: isFirst ? "#4ade80" : before ? "#94a3b8" : "#f87171", flexShrink: 0, borderRadius: 4, padding: "1px 5px", background: isFirst ? "#022c22" : before ? "#1f2937" : "#2d0a0a" }, children: tag }),
                 /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { flex: 1, minWidth: 0 }, children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 12, color: "#e2e8f0" }, children: t?.name || r.teacherNameRaw || "\u62C5\u5F53\u4E0D\u660E" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 9, color: "#475569" }, children: firstInPeriod(r) || r.date })
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 9, color: "#475569" }, children: firstInScope(r) || r.date })
                 ] }),
-                !isFirst && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                !isFirst && !pre && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
                   "button",
                   {
                     onClick: () => setRecords((rs) => rs.filter((x) => x.id !== r.id)),
@@ -15257,13 +15275,13 @@ ${mPts}pt${mGoal}
               ] }, r.id);
             }) })
           ] }, i)),
-          duplicateGroups.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { onClick: () => {
+          laterDupes.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { onClick: () => {
             setConfirmModal({
-              message: `\u88AB\u3063\u3066\u3044\u308B\u5F8C\u767A\u306E\u8A18\u9332 ${duplicateGroups.reduce((a, g) => a + g.records.length - 1, 0)}\u4EF6\u3092\u4E00\u62EC\u524A\u9664\u3057\u307E\u3059\u3002
+              message: `\u88AB\u3063\u3066\u3044\u308B\u5F8C\u767A\u306E\u8A18\u9332 ${laterDupes.reduce((a, g) => a + g.records.length - 1, 0)}\u4EF6\u3092\u4E00\u62EC\u524A\u9664\u3057\u307E\u3059\u3002
 \u5404\u30B0\u30EB\u30FC\u30D7\u3067\u6700\u521D\u306B\u805E\u3044\u305F\u5148\u751F\u306E\u8A18\u9332\u3060\u3051\u6B8B\u308A\u307E\u3059\u3002`,
               onConfirm: () => {
                 const toDelete = /* @__PURE__ */ new Set();
-                duplicateGroups.forEach((g) => g.records.slice(1).forEach((r) => toDelete.add(r.id)));
+                laterDupes.forEach((g) => g.records.slice(1).forEach((r) => toDelete.add(r.id)));
                 setRecords((rs) => rs.filter((x) => !toDelete.has(x.id)));
               },
               confirmLabel: "\u4E00\u62EC\u524A\u9664",
