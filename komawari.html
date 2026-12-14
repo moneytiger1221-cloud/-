@@ -1337,6 +1337,15 @@ const noSpace=s=>(s||'').replace(/[\s　"]/g,'');
 let teachers=[], teacherById={}, RETIRE=new Set(), STAFF=new Set(), NEWBIE=new Set(),
     teacherByNoSpace={}, tByRef={};
 function buildTeachersFromCSV(csvText){
+  /* 先生名簿のCSVでないもの（PDFなど）が入っていたら、棚にあるいちばん新しい正しい先生名簿で代わりにする（2026-12-14） */
+  window.__badTeacherCsv='';
+  if(!/先生番号/.test(String(csvText||'').slice(0,600))){
+    var alt=null, altTerm='';
+    /* 起動直後は JUKU_ROSTER がまだ無いので、棚（juku_roster_v1）を直接読む */
+    try{ var sh=JSON.parse(JUKU_LS.getItem('juku_roster_v1')||'{}')||{}; Object.keys(sh).sort().forEach(function(t){ var e=sh[t]&&sh[t].teacher; if(e&&e.text&&/先生番号/.test(e.text.slice(0,600))){ alt=e; altTerm=t; } }); }catch(e){}
+    window.__badTeacherCsv = alt ? altTerm : '-';
+    csvText = alt ? alt.text : '';
+  }
   const tRows=parseCSV(csvText); tRows.shift();
   teachers=tRows.map(r=>({
     id:(r[0]||'').trim(),
@@ -4108,7 +4117,8 @@ function shelfNotice(){
        pending（＝まだ読んでいないもの）だけを見ると、一度読んだあとに学期を切り替えたとき
        前の学期の先生名簿のままになる。棚にあるなら毎回それを採る。 */
     var te=JUKU_ROSTER.entry(term,'teacher');
-    if(te&&te.text){
+    /* 中身が先生名簿のCSVでないもの（PDFなど）は使わない。使うと文字化けした先生が並ぶ（2026-12-14） */
+    if(te&&te.text&&/先生番号/.test(te.text.slice(0,600))){
       curTeacherCsv=te.text; try{LS.set(LSTCSV,te.text);}catch(e){}
       JUKU_ROSTER.markSeen('koma','teacher',term,te.at);
     }
@@ -4130,6 +4140,13 @@ function teacherWarn(){
   var mine=term?JUKU_ROSTER.entry(term,'teacher'):null;
   var msg='';
   var i=lastImportInfo||{};
+  if(window.__badTeacherCsv){
+    bar.style.display='';
+    bar.innerHTML='<b>取り込まれた先生名簿がCSVではありませんでした（PDFなど）。</b>'+
+      (window.__badTeacherCsv!=='-' ? '代わりに<b>'+window.__badTeacherCsv+'</b>の先生名簿を使っています。' : '')+
+      '<br>上の<b>「取込」タブ</b>で、社内システムから出した <b>teacher〜.csv</b> を'+(term?'<b>'+term+'</b>の':'')+'先生名簿として取り込み直し、ここの「読み込む」を押してください。';
+    return;
+  }
   if(!teachers.length){
     msg='<b>先生名簿が入っていません。</b>先生の行が1つも出ないので、盤面が使えません。<br>' +
         '上の<b>「取込」タブ</b>で'+(term?'<b>'+term+'</b>の':'')+
