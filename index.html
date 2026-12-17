@@ -627,12 +627,12 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
    file:// の同一オリジンなので localStorage も従来どおり共有される
    （コマ組ツールが成績・アンケート・YSのデータを参照する仕組みもそのまま動く）。 */
 const TOOLS=[
-  {k:'koma',   label:'コマ組',     src:'komawari.html?v=202612171430'},
-  {k:'grade',  label:'成績',       src:'grade-tracker.html?v=202612171430'},
-  {k:'survey', label:'アンケート', src:'survey-app.html?v=202612171430'},
-  {k:'ys',     label:'YSボード',   src:'ys-board-sync.html?v=202612171430'},
-  {k:'ss',     label:'SS',         src:'ss-tracker.html?v=202612171430'},
-  {k:'shinro', label:'進路',       src:'shinro.html?v=202612171430'},
+  {k:'koma',   label:'コマ組',     src:'komawari.html?v=202612171520'},
+  {k:'grade',  label:'成績',       src:'grade-tracker.html?v=202612171520'},
+  {k:'survey', label:'アンケート', src:'survey-app.html?v=202612171520'},
+  {k:'ys',     label:'YSボード',   src:'ys-board-sync.html?v=202612171520'},
+  {k:'ss',     label:'SS',         src:'ss-tracker.html?v=202612171520'},
+  {k:'shinro', label:'進路',       src:'shinro.html?v=202612171520'},
   /* 取込センターだけは中身をここに直接書く（iframeではない） */
   {k:'import', label:'取込',       local:true}
 ];
@@ -874,17 +874,20 @@ const KINDS = {
   kouken:  { label:'貢献シート',     to:'SS',     tool:'ss',     fn:'kouken'  },
   dashin:  { label:'私立の打診値',   to:'進路',   tool:'shinro', fn:'dashin'  },
   koritsu: { label:'公立の合格判定', to:'進路',   tool:'shinro', fn:'koritsu' },
-  ys:      { label:'YS名前聞きリスト', to:'YSボード', tool:'ys', fn:'ys' }
+  ys:      { label:'YS名前聞きリスト', to:'YSボード', tool:'ys', fn:'ys' },
+  pika:    { label:'体験生一覧（ピカピカ）', to:'コマ組', tool:'koma', fn:'pika' },
+  shift:   { label:'先生シフト（PDF）', to:'コマ組', tool:'koma', fn:'shift' }
 };
 
 /* ファイル名と中身の先頭から種類を当てる。当たらなければ手で選んでもらう。 */
 function detectKind(name, head){
-  const n = String(name||'');
+  const n = String(name||'').normalize('NFC');   /* iPhoneのファイル名は濁点が分かれていることがある */
   if(/^student.*\.csv$/i.test(n)) return 'student';
   if(/^teacher.*\.csv$/i.test(n)) return 'teacher';
   if(/^report21_/i.test(n) && /\.(xlsx?|csv)$/i.test(n)) return 'survey';   /* 生徒アンケート（帳票21） */
   /* 全校舎まとめのアンケート（例「中高生アンケート_2026.2学期_新潟_神奈川…xlsx」）。xlsxは中身の見出しで見分けられないので名前で */
   if(/アンケート/.test(n) && /\.(xlsx?|csv)$/i.test(n)) return /小学/.test(n) ? 'elem' : 'survey';
+  if(/ピカピカ/.test(n) && /\.xlsx$/i.test(n)) return 'pika';   /* 体験生一覧（ピカピカ_データ_…xlsx） */
   if(/成績進捗.*\.xlsx?$/i.test(n)) return 'ss';
   if(/貢献/.test(n) && /\.pdf$/i.test(n)) return 'kouken';
   if(/打診値/.test(n) && /\.pdf$/i.test(n)) return 'dashin';
@@ -923,6 +926,28 @@ async function headOf(file){
     try{ return new TextDecoder('shift_jis').decode(u8); }catch(e){ return utf8; }
   }catch(e){ return ''; }
 }
+/* 社内システムの「先生スケジュールリスト」PDFか。圧縮をほどいて、UCS-2の「スケジュール」があるかを見る */
+async function isShiftPdf(file){
+  try{
+    const b = new Uint8Array(await file.arrayBuffer());
+    if(file.size > 3000000) return false;
+    let lat=''; for(let i=0;i<b.length;i+=8192) lat+=String.fromCharCode.apply(null,b.subarray(i,i+8192));
+    if(!/TCPDF/.test(lat)) return false;
+    const KEY = '\x30\xb9\x30\xb1\x30\xb8\x30\xe5\x30\xfc\x30\xeb';   /* スケジュール */
+    const re=/<<([^]*?)>>\s*stream\r?\n/g; let m;
+    while((m=re.exec(lat))){
+      const len=+((m[1].match(/\/Length\s+(\d+)\b(?!\s+\d+\s+R)/)||[])[1]||0); if(!len||!/FlateDecode/.test(m[1])) continue;
+      const st=m.index+m[0].length;
+      try{
+        const ds=new DecompressionStream('deflate');
+        const u=new Uint8Array(await new Response(new Blob([b.subarray(st,st+len)]).stream().pipeThrough(ds)).arrayBuffer());
+        let t=''; for(let i=0;i<u.length;i+=8192) t+=String.fromCharCode.apply(null,u.subarray(i,i+8192));
+        if(t.indexOf(KEY)>=0) return true;
+      }catch(e){}
+    }
+  }catch(e){}
+  return false;
+}
 /* 棚に入れるときは、文字コードを1回だけ判定してテキストにしてしまう */
 async function readText(file){
   const buf = await file.arrayBuffer();
@@ -940,7 +965,9 @@ async function readText(file){
 async function addFiles(files){
   for(const f of files){
     const head = await headOf(f);
-    const kind = detectKind(f.name, head);
+    let kind = detectKind(f.name, head);
+    /* 先生スケジュールリスト（シフト）のPDFは名前が英数字の羅列なので、中身で見分ける */
+    if(!kind && /\.pdf$/i.test(f.name) && await isShiftPdf(f)) kind = 'shift';
     QUEUE.push({ file:f, name:f.name, kind, term:guessTerm(f.name, kind) });
   }
   drawQueue();
@@ -1027,8 +1054,10 @@ async function runImport(){
       }else{
         const w = await toolWindow(k.tool);
         /* アンケートは学期ごとに回答を持つので、どの学期の回答かを一緒に渡す */
-        await w.JUKU_IMPORT[k.fn](q.file, k.tool==='survey' ? q.term : undefined);
-        say('✅ '+esc(q.name)+' → '+esc(k.to)+(k.tool==='survey'? '（'+esc(q.term)+'）' : '')+' に取り込みました');
+        const res = await w.JUKU_IMPORT[k.fn](q.file, k.tool==='survey' ? q.term : undefined);
+        /* シフト・体験生一覧は中身を一言で返してくれるので、それも出す */
+        const extra = (res && res.kind) ? '（'+res.kind+'のシフト・'+(res.made||'')+'作成・'+res.n+'名）' : (res && res.matched!==undefined) ? '（'+res.n+'名・名簿と一致 '+res.matched+'名）' : '';
+        say('✅ '+esc(q.name)+' → '+esc(k.to)+(k.tool==='survey'? '（'+esc(q.term)+'）' : '')+' に取り込みました'+esc(extra));
       }
       markSeenFile(q.name, Date.now());
     }catch(e){
@@ -1592,7 +1621,7 @@ show(init);
    （保存したデータはサイトごとなので、?v= が付いても外れても同じものが見える。
      取り込み直しは起きない） */
 (function(){
-  var MINE = '202612171430';
+  var MINE = '202612171520';
   /* 読み直しのために付いた ?v=… を、見た目から外す */
   try{
     if(/[?&]v=/.test(location.search) && history.replaceState)
