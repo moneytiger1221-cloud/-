@@ -792,6 +792,10 @@ body.trayh-x .traycnt2{top:2px;}
         // 無い＝null。一度もスプシで見ていない項目は「前は無かった」とみなす（片方にしか無ければ、それを残す）
         var b = meta[BS + k] == null ? null : meta[BS + k], m = Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null;
         var re = remote[k], r = re ? re.v : null;
+        /* この端末に中身が無いのに、この端末で消した記録（変更時刻）も無いときは、「消した」のではなく
+           「この端末に届いていない／保存しそこねた」だけ。スプシ側を採る（混ぜると、スプシの中身まで消してしまう）。
+           2026-12-17 パソコンから同期したら、コマ組の生徒名簿・先生名簿・カラーなどがスプシから消えた */
+        if (m === null && r !== null && !meta[MT + k]) b = null;
         var v = mergeStr(b, m, r, meta[MT + k], re && re.t, joined);
         if (v !== m) { setLocal(k, v, r); changed.push(k); }
         else if (meta[BS + k] !== r) { meta[BS + k] = r; put(BS + k, r); }
