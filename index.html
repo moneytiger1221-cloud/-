@@ -400,6 +400,10 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
         // 無い＝null。一度もスプシで見ていない項目は「前は無かった」とみなす（片方にしか無ければ、それを残す）
         var b = meta[BS + k] == null ? null : meta[BS + k], m = Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null;
         var re = remote[k], r = re ? re.v : null;
+        /* この端末に中身が無いのに、この端末で消した記録（変更時刻）も無いときは、「消した」のではなく
+           「この端末に届いていない／保存しそこねた」だけ。スプシ側を採る（混ぜると、スプシの中身まで消してしまう）。
+           2026-12-17 パソコンから同期したら、コマ組の生徒名簿・先生名簿・カラーなどがスプシから消えた */
+        if (m === null && r !== null && !meta[MT + k]) b = null;
         var v = mergeStr(b, m, r, meta[MT + k], re && re.t, joined);
         if (v !== m) { setLocal(k, v, r); changed.push(k); }
         else if (meta[BS + k] !== r) { meta[BS + k] = r; put(BS + k, r); }
@@ -627,12 +631,12 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
    file:// の同一オリジンなので localStorage も従来どおり共有される
    （コマ組ツールが成績・アンケート・YSのデータを参照する仕組みもそのまま動く）。 */
 const TOOLS=[
-  {k:'koma',   label:'コマ組',     src:'komawari.html?v=202612171520'},
-  {k:'grade',  label:'成績',       src:'grade-tracker.html?v=202612171520'},
-  {k:'survey', label:'アンケート', src:'survey-app.html?v=202612171520'},
-  {k:'ys',     label:'YSボード',   src:'ys-board-sync.html?v=202612171520'},
-  {k:'ss',     label:'SS',         src:'ss-tracker.html?v=202612171520'},
-  {k:'shinro', label:'進路',       src:'shinro.html?v=202612171520'},
+  {k:'koma',   label:'コマ組',     src:'komawari.html?v=202612172330'},
+  {k:'grade',  label:'成績',       src:'grade-tracker.html?v=202612172330'},
+  {k:'survey', label:'アンケート', src:'survey-app.html?v=202612172330'},
+  {k:'ys',     label:'YSボード',   src:'ys-board-sync.html?v=202612172330'},
+  {k:'ss',     label:'SS',         src:'ss-tracker.html?v=202612172330'},
+  {k:'shinro', label:'進路',       src:'shinro.html?v=202612172330'},
   /* 取込センターだけは中身をここに直接書く（iframeではない） */
   {k:'import', label:'取込',       local:true}
 ];
@@ -1621,7 +1625,7 @@ show(init);
    （保存したデータはサイトごとなので、?v= が付いても外れても同じものが見える。
      取り込み直しは起きない） */
 (function(){
-  var MINE = '202612171520';
+  var MINE = '202612172330';
   /* 読み直しのために付いた ?v=… を、見た目から外す */
   try{
     if(/[?&]v=/.test(location.search) && history.replaceState)
