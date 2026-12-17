@@ -494,6 +494,7 @@ body.trayh-x .traycnt2{top:2px;}
   <button class="toolbtn" id="btnTeachers" title="先生情報（スキル・追加・削除）">先生情報</button>
   <button class="toolbtn primary" id="btnBooth" title="先生の座るブースを自動で決める">🪑 ブース割</button>
   <button class="toolbtn" id="btnTaiken">体験生設定</button>
+  <button class="toolbtn primary" id="btnPrio" title="体験生一覧と印を付けた生徒を、ルールどおりスタッフ・カラーの先生に自動で置く">自動コマ組</button>
   <button class="toolbtn" id="btnWithdraw" title="退塾日を登録。日付が来ると自動でコマ盤面から消えます">退塾生登録</button>
   <button class="toolbtn" id="btnClearAll" title="取込CSV・配置・設定を全消去して初期状態へ">全消去</button>
   <button class="toolbtn" id="btnPanel" title="右パネルを畳んで盤面を広く使う">パネル畳む</button>
@@ -2107,6 +2108,7 @@ try{const o=JSON.parse(LS.get(LSTK)||'{}');taikenCut=o.cut||{};taikenManual=o.ma
 function saveTaiken(){try{LS.set(LSTK,JSON.stringify({cut:taikenCut,man:taikenManual}));}catch(e){}flashSave();}
 function taikenOf(sid){
   const m=taikenManual[sid]; if(m==='n')return ''; if(m)return m;
+  if(isPika(sid))return 'o';            // 体験生一覧（ピカピカ）に載っている子
   const s=students[sid]; if(!s)return '';
   const cut=taikenCut[s.grade];
   if(cut && sid>=cut) return 'o';       // 番号は同桁なので文字列比較で番号順になる
@@ -2771,6 +2773,7 @@ function computeErrors(){
   const byST={};
   placed.forEach(k=>{const key=k.sid+'|'+k.teacherId;(byST[key]=byST[key]||[]).push(k);});
   Object.values(byST).forEach(arr=>{
+    if(isPika(arr[0].sid))return;   // 体験生は担当をそろえるのが方針なので、同じ先生が複数科目でもよい
     const subs=[...new Set(arr.map(k=>normSub(k.subject)))];
     if(subs.length>1){
       const tn=teacherById[arr[0].teacherId].name;const sname=students[arr[0].sid].name;
@@ -4118,7 +4121,329 @@ function openBoothModal(){
 document.getElementById('btnBooth').onclick=openBoothModal;
 
 /* ============ init ============ */
-function renderAll(){computeSeq();buildStudentNameIndex();computeCompat();computeErrors();computeChecks();renderTabs();renderBoard();renderCounters();wireCounters();renderPanel();}
+
+/* ============ 体験生一覧（ピカピカ）とスタッフ優先の自動配置（2026-12-17） ============
+   ルール（カネコさん指定）
+   ・体験生はスタッフか、カラーの先生（ブース割の「先生の設定」でホワイト以外）が持つ
+   ・小学生の女の子の体験生は、なるべく女性のベテラン（在籍2学期以上）が持つ
+   ・体験生の担任（担当の先生）はなるべくそろえる
+   ・スタッフが持つ生徒の優先順位：体験生 → 中2の英数（60点前後）でキーパーソン → 中1の同様 → 中3のKK（高校継続）狙い
+     キーパーソン・KK狙いはこの画面で手で印を付ける。点数は成績ツールの最新回の英数を見る。 */
+const LSPIKA='komawari_pika_v1', LSPRIO='komawari_prio_v1';
+let PIKA=null, PRIO={kp:{},kk:{}};
+try{PIKA=JSON.parse(LS.get(LSPIKA)||'null');}catch(e){}
+try{PRIO=Object.assign({kp:{},kk:{}},JSON.parse(LS.get(LSPRIO)||'{}'));}catch(e){}
+function savePrio(){try{LS.set(LSPRIO,JSON.stringify(PRIO));}catch(e){}flashSave();}
+const nG=g=>String(g||'').normalize('NFKC').replace(/\s/g,'');
+let pikaSidSet=new Set(), pikaMiss=[];
+function matchPika(){
+  pikaSidSet=new Set(); pikaMiss=[];
+  if(!PIKA||!PIKA.rows)return;
+  const byKey={};
+  Object.values(students).forEach(s=>{ byKey[normJoinName(s.name)+'|'+nG(s.grade)]=s.id; });
+  PIKA.rows.forEach(r=>{
+    const sid=byKey[normJoinName(r.sei+r.mei)+'|'+nG(r.grade)] || sidFromName(r.sei+r.mei);
+    if(sid&&students[sid]) pikaSidSet.add(sid); else pikaMiss.push(r);
+  });
+}
+function isPika(sid){ try{ return pikaSidSet.has(sid); }catch(e){ return false; } }
+
+/* ---- ピカピカ_データ_…xlsx を読む（survey と同じ自前のXLSX読み） ---- */
+async function pkInflate(bytes){
+  const ds=new DecompressionStream('deflate-raw');
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer());
+}
+async function pkUnzip(buf){
+  const dv=new DataView(buf), b=new Uint8Array(buf), files={};
+  let eo=-1; for(let i=b.length-22;i>=0;i--){ if(dv.getUint32(i,true)===0x06054b50){eo=i;break;} }
+  if(eo<0) throw new Error('xlsxとして読めませんでした');
+  let p=dv.getUint32(eo+16,true); const n=dv.getUint16(eo+10,true);
+  for(let i=0;i<n;i++){
+    if(dv.getUint32(p,true)!==0x02014b50)break;
+    const method=dv.getUint16(p+10,true), cs=dv.getUint32(p+20,true), nl=dv.getUint16(p+28,true), el=dv.getUint16(p+30,true), cl=dv.getUint16(p+32,true), lh=dv.getUint32(p+42,true);
+    const name=new TextDecoder('utf-8').decode(b.subarray(p+46,p+46+nl));
+    const ds=lh+30+dv.getUint16(lh+26,true)+dv.getUint16(lh+28,true);
+    const comp=b.subarray(ds,ds+cs);
+    if(/^xl\/(sharedStrings|worksheets\/sheet\d+)\.xml$/.test(name)) files[name]=method===0?comp.slice():await pkInflate(comp);
+    p+=46+nl+el+cl;
+  }
+  return files;
+}
+const pkEnt=s=>s.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&#(\d+);/g,(m,d)=>String.fromCharCode(+d)).replace(/&amp;/g,'&');
+async function pkRows(buf){
+  const f=await pkUnzip(buf), td=new TextDecoder('utf-8'), sh=[];
+  if(f['xl/sharedStrings.xml']){ const x=td.decode(f['xl/sharedStrings.xml']); let m; const re=/<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    while((m=re.exec(x))){ let s='',t; const tr=/<t\b[^>]*>([\s\S]*?)<\/t>/g; while((t=tr.exec(m[1])))s+=pkEnt(t[1]); sh.push(s);} }
+  const name=Object.keys(f).filter(n=>/worksheets/.test(n)).sort()[0]; if(!name) throw new Error('シートが見つかりません');
+  const x=td.decode(f[name]), rows=[]; let rm; const rr=/<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  const col=ref=>{let n=0;for(const ch of ref.match(/^[A-Z]+/)[0])n=n*26+ch.charCodeAt(0)-64;return n-1;};
+  while((rm=rr.exec(x))){ const cells=[]; let cm; const cr=/<c\b([^>]*?)\/>|<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+    while((cm=cr.exec(rm[1]))){ const a=(cm[1]!==undefined?cm[1]:cm[2])||'', inner=cm[3]||''; const r=a.match(/r="([A-Z]+)\d+"/);
+      const i=r?col(r[1]):cells.length; let v='';
+      if(/t="inlineStr"/.test(a)){const t=inner.match(/<t\b[^>]*>([\s\S]*?)<\/t>/);v=t?pkEnt(t[1]):'';}
+      else{const vm=inner.match(/<v\b[^>]*>([\s\S]*?)<\/v>/); if(vm)v=/t="s"/.test(a)?(sh[+vm[1]]||''):pkEnt(vm[1]);}
+      cells[i]=v; }
+    for(let i=0;i<cells.length;i++)if(cells[i]==null)cells[i]='';
+    rows.push(cells); }
+  return rows;
+}
+async function importPika(file){
+  const rows=await pkRows(await file.arrayBuffer());
+  const hi=rows.findIndex(r=>r.indexOf('姓')>=0&&r.indexOf('名')>=0&&r.indexOf('学年')>=0);
+  if(hi<0) throw new Error('「学校・学年・姓・名」の見出しが見つかりません（体験生一覧のxlsxを選んでください）');
+  const h=rows[hi], ix=k=>h.indexOf(k);
+  const g=(r,k)=>{const i=ix(k);return i>=0?String(r[i]||'').trim():'';};
+  const list=rows.slice(hi+1).filter(r=>g(r,'姓')).map(r=>({school:g(r,'学校'),grade:g(r,'学年'),sei:g(r,'姓'),mei:g(r,'名'),
+    staff:g(r,'スタッフ'),kubun:g(r,'入塾区分'),zenki:g(r,'前期'),kouki:g(r,'後期'),result:g(r,'結果'),koma:g(r,'コマ情報')}));
+  PIKA={file:file.name,at:Date.now(),rows:list};
+  try{LS.set(LSPIKA,JSON.stringify(PIKA));}catch(e){}
+  matchPika(); renderAll();
+  return {n:list.length,matched:pikaSidSet.size};
+}
+window.JUKU_IMPORT=Object.assign(window.JUKU_IMPORT||{}, {pika:importPika});
+
+/* ---- 先生の属性 ---- */
+function tColorOf(tid){ return STAFF.has(tid)?'red':((typeof BOOTH!=='undefined'&&BOOTH.colors&&BOOTH.colors[tid])||''); }
+function tIsColor(tid){ const c=tColorOf(tid); return !!c&&c!=='white'; }   // スタッフ（レッド）も含む
+function tVetFemale(tid){ const t=teacherById[tid]||{}; return t.gender==='女'&&!isNaN(t.terms)&&t.terms>=2; }
+
+/* ---- 成績ツールの最新回の英数 ---- */
+function latestEngMath(sid){
+  try{
+    const gs=JSON.parse(LS.get('gradeTracker_v1')||'null'); const st=gs&&gs[sid]; if(!st||!st.scores)return null;
+    const sc=st.scores, ks=Object.keys(sc).sort((a,b)=>(sc[b].year-sc[a].year)||(sc[b].kai-sc[a].kai));
+    for(const k of ks){ const x=sc[k]; if(typeof x.eigo==='number'||typeof x.sugaku==='number') return {eigo:x.eigo,sugaku:x.sugaku,label:(x.year||'')+'-'+(x.kai||'')}; }
+  }catch(e){}
+  return null;
+}
+const isEngMath=k=>{const c=core5(k.subject);return c==='英語'||c==='数学';};
+const near60=v=>typeof v==='number'&&v>=50&&v<=70;
+
+/* ---- 自動配置の中身 ---- */
+let prioUndo=null;
+function prioAuto(){
+  const before={}; komas.forEach(k=>before[k.kid]=k.teacherId);
+  const locked=new Set(), log=[];
+  const inGroup=(tid,k)=>groupClasses.some(g=>g.teacherId===tid&&g.period===k.period&&g.limitNo===k.limitNo&&groupInMode(g));
+  const avail=(tid,k)=>{
+    if(RETIRE.has(tid)||inGroup(tid,k))return false;
+    if(MODE==='kou') return kShiftKnown(tid)?kShiftHas(tid,k.period,k.limitNo):slotWorking(k.period,tid,k.limitNo);
+    return shiftKnown(tid)?shiftHas(tid,k.period,k.limitNo,k.half||0):slotWorking(k.period,tid,k.limitNo);
+  };
+  const overlap=(a,b)=>phasesOf(a).some(ph=>phasesOf(b).indexOf(ph)>=0);
+  const occ=(tid,k,except)=>komas.filter(o=>o!==k&&o!==except&&o.teacherId===tid&&o.period===k.period&&o.limitNo===k.limitNo&&overlap(o,k));
+  const capOK=(others,k)=>phasesOf(k).every(ph=>others.filter(o=>phasesOf(o).indexOf(ph)>=0).length<2);
+  const clash=(a,b)=>{ if(a.sid===b.sid)return false; const A=students[a.sid],B=students[b.sid];
+    if(A.school&&A.school===B.school&&A.grade===B.grade)return true;
+    return !!((A.tel1&&A.tel1===B.tel1)||(A.guardian&&A.guardian===B.guardian)); };
+  const forbid=(tid,k)=>{ const s=students[k.sid]; const lv=skLevelOf(s.grade),col=skSubjectOf(k.subject);
+    const v=(lv&&col)?skGet(tid,lv,col):''; if(v==='×')return true; if(v)return false;
+    const w=WEAK[tid]; return !!(w&&w.forbid&&w.forbid.some(x=>k.subject.includes(x))); };
+  const fitsAt=(tid,k,except)=>{ const o=occ(tid,k,except); return capOK(o,k)&&!o.some(x=>clash(x,k)); };
+  function plan(k,tid){
+    if(k.teacherId===tid)return {k,tid};
+    if(!avail(tid,k)||forbid(tid,k))return null;
+    if(fitsAt(tid,k))return {k,tid};
+    if(!k.teacherId)return null;     // 待機のコマは入れ替え先が無い
+    for(const o of occ(tid,k)){
+      if(locked.has(o.kid)||(o.half||0)!==(k.half||0))continue;
+      if(!fitsAt(tid,k,o))continue;
+      if(!avail(k.teacherId,o)||forbid(k.teacherId,o)||!fitsAt(k.teacherId,o,k))continue;
+      return {k,tid,swap:o,swapTo:k.teacherId};
+    }
+    return null;
+  }
+  function apply(p,why){
+    const from=p.k.teacherId;
+    if(p.swap){ p.swap.teacherId=p.swapTo; log.push({sid:p.swap.sid,k:p.swap,from:p.tid,to:p.swapTo,why:'入れ替え（'+students[p.k.sid].name+'の席を空けた）'}); }
+    if(from!==p.tid){ p.k.teacherId=p.tid; log.push({sid:p.k.sid,k:p.k,from,to:p.tid,why}); }
+    else log.push({sid:p.k.sid,k:p.k,from,to:p.tid,why,keep:true});
+    locked.add(p.k.kid);
+  }
+  /* 1人の生徒のコマ（ks）を、なるべく1人の先生にそろえて置く */
+  function placeStudent(sid,ks,elig,score,why){
+    ks=ks.filter(k=>!locked.has(k.kid)); if(!ks.length)return;
+    const cands=teachers.map(t=>t.id).filter(elig);
+    const rank=cands.map(tid=>({tid,n:ks.filter(k=>plan(k,tid)).length,cur:ks.filter(k=>k.teacherId===tid).length,s:score(tid)}))
+      .sort((a,b)=>(b.n-a.n)||(b.s-a.s)||(b.cur-a.cur));
+    const order=rank.map(r=>r.tid);
+    ks.slice().sort((a,b)=>(PERIODS.indexOf(a.period)-PERIODS.indexOf(b.period))||(a.limitNo-b.limitNo)).forEach(k=>{
+      for(const tid of order){ const p=plan(k,tid); if(p){ apply(p,why); return; } }
+      log.push({sid,k,from:k.teacherId,to:null,why,fail:(k.teacherId&&elig(k.teacherId))?'条件に合う先生のまま（入れ替え先なし）':'条件に合う先生の空きがありません'});
+      if(k.teacherId&&elig(k.teacherId))locked.add(k.kid);
+    });
+  }
+  const sortedBy=(list)=>list.sort((a,b)=>b[1].length-a[1].length);   // コマが多い（組みにくい）生徒から
+  // ① 体験生
+  const P1={}; komas.forEach(k=>{ if(isPika(k.sid))(P1[k.sid]=P1[k.sid]||[]).push(k); });
+  sortedBy(Object.entries(P1)).forEach(([sid,ks])=>{
+    const s=students[sid], girl=gradeCat(s.grade)==='小'&&s.gender==='女';
+    placeStudent(sid,ks,
+      tid=>tIsColor(tid)||(girl&&tVetFemale(tid)),
+      tid=>(girl&&tVetFemale(tid)?100:0)+(STAFF.has(tid)?10:0)-(FEMALE_PREF.has(sid)&&teacherById[tid].gender==='男'?50:0),
+      '体験生');
+  });
+  // ②③ 中2→中1 のキーパーソン（英数） ④ 中3のKK狙い（全科目）
+  const staffOnly=tid=>STAFF.has(tid);
+  [['中2','kp','中2キーパーソン'],['中1','kp','中1キーパーソン'],['中3','kk','中3 KK狙い']].forEach(([gr,flag,why])=>{
+    const P={}; komas.forEach(k=>{ const s=students[k.sid];
+      if(!PRIO[flag][k.sid]||isPika(k.sid)||nG(s.grade)!==gr)return;
+      if(flag==='kp'&&!isEngMath(k))return;
+      (P[k.sid]=P[k.sid]||[]).push(k); });
+    sortedBy(Object.entries(P)).forEach(([sid,ks])=>placeStudent(sid,ks,staffOnly,tid=>0,why));
+  });
+  prioUndo=before;
+  save(); renderAll();
+  return log;
+}
+function prioUndoNow(){
+  if(!prioUndo)return;
+  komas.forEach(k=>{ if(k.kid in prioUndo)k.teacherId=prioUndo[k.kid]; });
+  prioUndo=null; save(); renderAll(); closeModal();
+}
+
+/* ---- 画面 ---- */
+let prioShowAll=false;
+function openPrio(log){
+  matchPika();
+  const tn=tid=>tid?(teacherById[tid]||{name:tid}).name:'待機';
+  const kl=k=>esc(k.period)+' '+k.limitNo+'限 '+esc(normSub(k.subject));
+  let h='';
+  if(log){
+    const moved=log.filter(x=>!x.keep&&!x.fail), keep=log.filter(x=>x.keep), fail=log.filter(x=>x.fail);
+    h+='<div class="modalmeta"><b>自動で配置しました。</b>動かした '+moved.length+'コマ／もともと条件どおり '+keep.length+'コマ／置けなかった '+fail.length+'コマ。'+
+       '気になるところは盤面で手で直してください。<button class="toolbtn" id="prUndo" style="margin-left:6px">元に戻す</button></div>';
+    const row=x=>'<tr><td>'+esc(x.why)+'</td><td>'+esc(students[x.sid].name)+'</td><td>'+kl(x.k)+'</td><td>'+
+      (x.fail?'<span style="color:var(--err)">'+esc(tn(x.from))+'のまま：'+esc(x.fail)+'</span>':esc(tn(x.from))+' → <b>'+esc(tn(x.to))+'</b>')+'</td></tr>';
+    h+='<div class="modaltbl"><table><thead><tr><th>理由</th><th>生徒</th><th>コマ</th><th>先生</th></tr></thead><tbody>'+
+       (moved.concat(fail).map(row).join('')||'<tr><td colspan="4" class="muted">動かすコマはありませんでした</td></tr>')+'</tbody></table></div>';
+  }else{
+    const onBoard=sid=>komas.some(k=>k.sid===sid);
+    const pk=[...pikaSidSet].filter(onBoard);
+    h+='<div class="modalmeta">';
+    h+=PIKA?('<b>体験生一覧</b>：'+esc(PIKA.file)+'（'+PIKA.rows.length+'名）→ この盤面にいる体験生 <b>'+pk.length+'名</b>'+
+      (pikaMiss.length?'<br><span class="muted">名簿に見つからない '+pikaMiss.length+'名：'+esc(pikaMiss.map(r=>r.sei+r.mei+'('+r.grade+(r.result?'・'+r.result:'')+')').join('、'))+'</span>':''))
+      :'<b>体験生一覧がまだありません。</b>上の「取込」タブで「ピカピカ_データ_…xlsx」を取り込んでください（無くても下の印の分だけ配置できます）。';
+    h+='<br>ルール：体験生はスタッフかカラー（ホワイト以外）の先生／小学生の女の子はなるべく女性のベテラン（在籍2学期以上）／体験生の担当はなるべく1人にそろえる。'+
+       '<br>スタッフの優先：体験生 → 中2キーパーソン（英数）→ 中1キーパーソン（英数）→ 中3 KK狙い（全科目）。</div>';
+    const cand=(gr)=>Object.values(students).filter(s=>nG(s.grade)===gr&&komas.some(k=>k.sid===s.id&&isEngMath(k))&&!isPika(s.id))
+      .map(s=>({s,g:latestEngMath(s.id)})).filter(x=>prioShowAll||PRIO.kp[x.s.id]||(x.g&&(near60(x.g.eigo)||near60(x.g.sugaku))))
+      .sort((a,b)=>(+!!PRIO.kp[b.s.id])-(+!!PRIO.kp[a.s.id])||a.s.id.localeCompare(b.s.id));
+    const sc=v=>typeof v==='number'?(near60(v)?'<b>'+v+'</b>':v):'—';
+    const kpRows=gr=>cand(gr).map(x=>'<tr><td><input type="checkbox" class="prkp" data-sid="'+x.s.id+'"'+(PRIO.kp[x.s.id]?' checked':'')+'></td><td>'+esc(gr)+'</td><td>'+esc(x.s.name)+'</td><td>'+esc(x.s.school)+'</td><td>英 '+sc(x.g&&x.g.eigo)+'／数 '+sc(x.g&&x.g.sugaku)+'</td></tr>').join('');
+    h+='<div class="modaltbl"><div style="display:flex;align-items:center;gap:8px;margin:4px 0"><b>キーパーソン（満足度が高く紹介を促進してくれる子）</b>'+
+       '<label class="muted" style="font-size:12px"><input type="checkbox" id="prAll"'+(prioShowAll?' checked':'')+'> 60点前後以外も出す</label></div>'+
+       '<table><thead><tr><th>印</th><th>学年</th><th>生徒</th><th>学校</th><th>最新の英／数</th></tr></thead><tbody>'+
+       ((kpRows('中2')+kpRows('中1'))||'<tr><td colspan="5" class="muted">英数が50〜70点の中1・中2はいません（成績ツールに点数が無いときは「60点前後以外も出す」）</td></tr>')+'</tbody></table>';
+    const kk=Object.values(students).filter(s=>nG(s.grade)==='中3'&&komas.some(k=>k.sid===s.id)&&!isPika(s.id)).sort((a,b)=>(+!!PRIO.kk[b.id])-(+!!PRIO.kk[a.id])||a.id.localeCompare(b.id));
+    h+='<div style="margin:10px 0 4px"><b>中3 KK（高校継続）狙い</b></div><table><thead><tr><th>印</th><th>生徒</th><th>学校</th></tr></thead><tbody>'+
+       (kk.map(s=>'<tr><td><input type="checkbox" class="prkk" data-sid="'+s.id+'"'+(PRIO.kk[s.id]?' checked':'')+'></td><td>'+esc(s.name)+'</td><td>'+esc(s.school)+'</td></tr>').join('')||'<tr><td colspan="3" class="muted">中3はいません</td></tr>')+
+       '</tbody></table></div>';
+  }
+  document.getElementById('modal').innerHTML=
+    '<div class="modalbox" style="width:min(760px,96vw)"><div class="modalhd"><b>自動コマ組（'+(MODE==='kou'?'講習':'通常')+'）</b><button class="mclose" onclick="closeModal()">×</button></div>'+h+
+    '<div class="modalfoot">'+(log?'':'<button class="toolbtn primary" id="prRun">自動で配置する</button> ')+'<button class="toolbtn" onclick="closeModal()">閉じる</button></div></div>';
+  document.getElementById('modal').style.display='flex';
+  const q=s=>document.getElementById(s);
+  if(q('prUndo'))q('prUndo').onclick=()=>{ if(confirm('自動配置の前に戻します。よろしいですか？'))prioUndoNow(); };
+  if(q('prAll'))q('prAll').onchange=e=>{prioShowAll=e.target.checked;openPrio();};
+  document.querySelectorAll('.prkp,.prkk').forEach(c=>c.onchange=()=>{
+    const f=c.classList.contains('prkp')?'kp':'kk'; if(c.checked)PRIO[f][c.dataset.sid]=1; else delete PRIO[f][c.dataset.sid]; savePrio(); });
+  if(q('prRun'))q('prRun').onclick=()=>{
+    if(!confirm('体験生と印を付けた生徒の先生を、ルールどおりに自動で置き直します。\n（入れ替えで他の生徒の先生も変わることがあります。あとで「元に戻す」で戻せます）\nよろしいですか？'))return;
+    openPrio(prioAuto()); };
+}
+document.getElementById('btnPrio').onclick=()=>openPrio();
+matchPika();
+
+/* ============ 先生シフト（先生スケジュールリスト PDF）の取り込み（2026-12-17） ============
+   社内システムの「先生スケジュールリスト(通常)／(講習)」PDF（TCPDF・UniJIS-UCS2-H）を読む。
+   文字は UCS-2 のまま入っているので、そのまま2バイトずつ文字にする。
+   ○（入れる）も赤い○（もう入っている）も、どちらも「入れる枠」として扱う。
+   取り込んだら、ここに焼き込んである NORMAL_SHIFT / KOUSYU_SHIFT を置き換える。 */
+const LSSHIFT='komawari_shift_v1';
+async function spInflate(u8){
+  const ds=new DecompressionStream('deflate');
+  return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(ds)).arrayBuffer());
+}
+async function shiftPdfWords(buf){
+  const b=new Uint8Array(buf); let lat=''; for(let i=0;i<b.length;i+=8192)lat+=String.fromCharCode.apply(null,b.subarray(i,i+8192));
+  // UCS-2 のフォント（/Encoding /UniJIS-UCS2-H など）の名前を集める
+  const ucs=new Set(); let fm; const fre=/\/Name\s*\/(\w+)[^>]*?\/Encoding\s*\/Uni[\w-]*UCS2/g; while((fm=fre.exec(lat)))ucs.add(fm[1]);
+  const fre2=/\/Encoding\s*\/Uni[\w-]*UCS2[^>]*?\/Name\s*\/(\w+)/g; while((fm=fre2.exec(lat)))ucs.add(fm[1]);
+  const words=[]; const sre=/<<([^]*?)>>\s*stream\r?\n/g; let m;
+  while((m=sre.exec(lat))){
+    const len=+((m[1].match(/\/Length\s+(\d+)\b(?!\s+\d+\s+R)/)||[])[1]||0); if(!len)continue;
+    const st=m.index+m[0].length; let d=b.subarray(st,st+len);
+    if(/FlateDecode/.test(m[1])){ try{ d=await spInflate(d); }catch(e){ continue; } }
+    let t=''; for(let i=0;i<d.length;i+=8192)t+=String.fromCharCode.apply(null,d.subarray(i,i+8192));
+    if(t.indexOf('Td')<0)continue;
+    let font=''; const ore=/\/(\w+)\s+[\d.]+\s+Tf|BT\s+([\d.-]+)\s+([\d.-]+)\s+Td\s*\[((?:[^\]\\]|\\.)*)\]\s*TJ|BT\s+([\d.-]+)\s+([\d.-]+)\s+Td\s*\(((?:[^()\\]|\\.)*)\)\s*Tj/g; let o;
+    while((o=ore.exec(t))){
+      if(o[1]){font=o[1];continue;}
+      const x=+(o[2]||o[5]), y=+(o[3]||o[6]); const body=o[4]!==undefined?o[4]:'('+o[7]+')';
+      let raw=''; const pr=/\(((?:[^()\\]|\\.)*)\)/g; let pp; while((pp=pr.exec(body)))raw+=pp[1];
+      raw=raw.replace(/\\([nrtbf()\\]|[0-7]{1,3})/g,(a,g)=>g==='n'?'\n':g==='r'?'\r':g==='t'?'\t':g==='b'?'\b':g==='f'?'\f':(g==='('||g===')'||g==='\\')?g:String.fromCharCode(parseInt(g,8)));
+      let s='';
+      if(ucs.has(font)){ for(let i=0;i+1<raw.length;i+=2)s+=String.fromCharCode((raw.charCodeAt(i)<<8)|raw.charCodeAt(i+1)); }
+      else s=raw;
+      s=s.trim(); if(s)words.push({x,y,t:s});
+    }
+  }
+  return words;
+}
+function parseShiftWords(words){
+  const title=words.find(w=>/先生スケジュールリスト/.test(w.t));
+  if(!title) throw new Error('「先生スケジュールリスト」のPDFではありません');
+  const kind=/講習/.test(title.t)?'kousyu':'normal';
+  const made=(((words.find(w=>/作成日/.test(w.t))||{}).t||'').match(/\d{4}\/\d{1,2}\/\d{1,2}/)||[''])[0];
+  const kh=words.find(w=>w.t==='講師'); if(!kh) throw new Error('「講師」の見出しが見つかりません');
+  const cols=words.filter(w=>/^\d$/.test(w.t)&&w.x>120&&Math.abs(w.y-kh.y)<=4).sort((a,b)=>a.x-b.x);
+  const rowsY=words.filter(w=>/^90\d{5}$/.test(w.t)&&w.x<60).sort((a,b)=>b.y-a.y);
+  const marks=words.filter(w=>/^[○◯]$/.test(w.t)&&w.y<kh.y-4);
+  const out={};
+  rowsY.forEach(r=>{
+    const idx=new Set();
+    marks.filter(mk=>Math.abs(mk.y-r.y)<=5).forEach(mk=>{
+      let best=-1,bd=1e9; cols.forEach((c,i)=>{const d=Math.abs(c.x-mk.x);if(d<bd){bd=d;best=i;}}); if(best>=0&&bd<6)idx.add(best); });
+    out[r.t]=[...idx].sort((a,b)=>a-b);
+  });
+  if(kind==='normal'){
+    if(cols.length!==49) throw new Error('通常のシフト表の列の数が想定と違います（'+cols.length+'列）');
+    const WD=['4_1','4_2','5_0','5_1','5_2','6_0','7_0'];
+    const SAT=['1_0','1_2','2_0','2_1','2_2','3_0','3_1','3_2','4_0','4_1','4_2','5_0','6_0','7_0'];
+    const data={};
+    Object.entries(out).forEach(([tid,ix])=>{ const d={}; ix.forEach(i=>{ const day=i<35?'月火水木金'[Math.floor(i/7)]:'土', key=i<35?WD[i%7]:SAT[i-35]; (d[day]=d[day]||[]).push(key); }); data[tid]=d; });
+    return {kind,made,data,n:Object.keys(data).length};
+  }
+  // 講習：見出しの数字が 1,2,3… と続くまとまりごとに期（前期／後期…）。1列だけのまとまり（区切り）は飛ばす
+  const runs=[]; cols.forEach((c,i)=>{ const v=+c.t; if(!runs.length||v<=+cols[i-1].t)runs.push([]); runs[runs.length-1].push({i,v}); });
+  const groups=runs.filter(r=>r.length>1);
+  const labels=words.filter(w=>Math.abs(w.y-kh.y)<=20&&w.y>kh.y&&/期$/.test(w.t)).sort((a,b)=>a.x-b.x).map(w=>w.t);
+  if(labels.length!==groups.length) throw new Error('講習の期（前期・後期など）の見出しが読めませんでした');
+  const colTo={}; groups.forEach((g,gi)=>g.forEach(c=>colTo[c.i]={p:labels[gi],l:c.v}));
+  const data={};
+  Object.entries(out).forEach(([tid,ix])=>{ const d={}; labels.forEach(p=>d[p]=[]); ix.forEach(i=>{ const c=colTo[i]; if(c)d[c.p].push(c.l); }); data[tid]=d; });
+  return {kind,made,data,n:Object.keys(data).length};
+}
+function applyStoredShift(){
+  let st=null; try{st=JSON.parse(LS.get(LSSHIFT)||'null');}catch(e){}
+  if(!st)return;
+  const put=(T,x)=>{ if(!x||!x.data)return; Object.keys(T).forEach(k=>delete T[k]); Object.assign(T,x.data); };
+  put(NORMAL_SHIFT,st.normal); put(KOUSYU_SHIFT,st.kousyu);
+}
+async function importShift(file){
+  const r=parseShiftWords(await shiftPdfWords(await file.arrayBuffer()));
+  let st={}; try{st=JSON.parse(LS.get(LSSHIFT)||'{}')||{};}catch(e){}
+  st[r.kind]={file:file.name,made:r.made,at:Date.now(),data:r.data};
+  try{LS.set(LSSHIFT,JSON.stringify(st));}catch(e){}
+  applyStoredShift(); renderAll();
+  return {kind:r.kind==='normal'?'通常':'講習',made:r.made,n:r.n};
+}
+window.JUKU_IMPORT=Object.assign(window.JUKU_IMPORT||{}, {shift:importShift});
+applyStoredShift();
+
+function renderAll(){matchPika();computeSeq();buildStudentNameIndex();computeCompat();computeErrors();computeChecks();renderTabs();renderBoard();renderCounters();wireCounters();renderPanel();}
 applyMode();
 if(PERIODS.indexOf(activePeriod)<0)activePeriod=PERIODS[0]||'';
 renderModeUI();loadLinkData();renderLegend();renderAll();
