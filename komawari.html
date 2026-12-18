@@ -2777,7 +2777,7 @@ function computeErrors(){
   const byST={};
   placed.forEach(k=>{const key=k.sid+'|'+k.teacherId;(byST[key]=byST[key]||[]).push(k);});
   Object.values(byST).forEach(arr=>{
-    if(isPika(arr[0].sid))return;   // 体験生は担当をそろえるのが方針なので、同じ先生が複数科目でもよい
+    if(taikenOf(arr[0].sid)==='o')return;   // 体験生は担当をそろえるのが方針なので、同じ先生が複数科目でもよい
     const subs=[...new Set(arr.map(k=>normSub(k.subject)))];
     if(subs.length>1){
       const tn=teacherById[arr[0].teacherId].name;const sname=students[arr[0].sid].name;
@@ -4240,7 +4240,8 @@ function prioAuto(){
   const before={}; komas.forEach(k=>before[k.kid]=k.teacherId);
   const stat=()=>({tray:komas.filter(k=>!k.teacherId).length+groupClasses.filter(g=>groupInMode(g)&&!g.teacherId).length,err:errors.filter(e=>e.level==='err').length,warn:errors.filter(e=>e.level!=='err').length,chk:checks.length});
   const s0=stat();
-  const isTrial=sid=>isPika(sid);
+  /* 体験生＝体験生一覧（ピカピカ）に載っている子・体験生設定（生徒番号の区切り）で体験になる子・手で体験にした子 */
+  const isTrial=sid=>taikenOf(sid)==='o';
   const prioOf=sid=>{ if(isTrial(sid))return 'trial'; const g=nG(students[sid].grade);
     if(PRIO.kp[sid]&&g==='中2')return 'kp2'; if(PRIO.kp[sid]&&g==='中1')return 'kp1'; if(PRIO.kk[sid]&&g==='中3')return 'kk'; return ''; };
   const prio={}; Object.keys(students).forEach(sid=>prio[sid]=prioOf(sid));
