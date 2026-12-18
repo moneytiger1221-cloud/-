@@ -4310,6 +4310,20 @@ function prioAuto(){
   }
   const tids=teachers.map(t=>t.id).filter(t=>!RETIRE.has(t));
   const groupsBefore={}; groupClasses.filter(groupInMode).forEach(g=>groupsBefore[g.gid]=g.teacherId);
+  /* 集団授業は個別より先に先生を付ける（カネコさん指定）。その限にシフトの○がある先生から、
+     スタッフ → カラーの上（イエロー→ブルー→グリーン）→ その他 の順。スタッフの集団は2コマまで。
+     付けた先生が持っていた個別のコマは、下でほかの先生に付け直す（席が足りなければ待機） */
+  const gRank=t=>STAFF.has(t)?0:({yellow:1,blue:2,green:3,white:5}[tColorOf(t)]||4);
+  groupClasses.filter(g=>groupInMode(g)&&!g.teacherId).sort((a,b)=>b.roster.length-a.roster.length).forEach(g=>{
+    const kHere=t=>komas.filter(k=>k.teacherId===t&&k.period===g.period&&k.limitNo===g.limitNo);
+    const ok=tids.filter(t=>{
+      if(groupClasses.some(x=>x!==g&&groupInMode(x)&&x.teacherId===t&&x.period===g.period&&x.limitNo===g.limitNo))return false;
+      if(STAFF.has(t)&&groupClasses.filter(x=>groupInMode(x)&&x.teacherId===t).length>=2)return false;
+      return MODE==='kou'?(kShiftKnown(t)?kShiftHas(t,g.period,g.limitNo):slotWorking(g.period,t,g.limitNo)):slotWorking(g.period,t,g.limitNo);
+    }).sort((a,b)=>(gRank(a)-gRank(b))||(kHere(a).length-kHere(b).length)||((NEWBIE.has(a)?1:0)-(NEWBIE.has(b)?1:0)));
+    if(!ok.length)return;
+    g.teacherId=ok[0]; kHere(ok[0]).forEach(k=>k.teacherId=null);
+  });
   const bySlot={}, byStu={}, byPer={};
   komas.forEach(k=>{ (bySlot[k.period+'|'+k.limitNo]=bySlot[k.period+'|'+k.limitNo]||[]).push(k);
     (byStu[k.sid]=byStu[k.sid]||[]).push(k); (byPer[k.period]=byPer[k.period]||[]).push(k); });
@@ -4416,7 +4430,7 @@ function openPrio(log){
   if(log){
     const moved=log.filter(x=>!x.keep&&!x.fail), keep=log.filter(x=>x.keep), fail=log.filter(x=>x.fail);
     const st=log.stats||{before:{},after:{}}, ba=(lb,k)=>lb+' '+st.before[k]+'→<b>'+st.after[k]+'</b>';  /* 待機は個別のコマ＋先生のいない集団 */
-    h+='<div class="modalmeta"><b>自動で組みました。</b>'+ba('待機',"tray")+'コマ／'+ba('イレギュラー（赤）',"err")+'／'+ba('イレギュラー（黄）',"warn")+'／'+ba('チェック',"chk")+'。<br>動かした '+moved.length+'コマ。待機に残った個別 '+fail.length+'コマはシフトの席が足りない枠（過不足のマイナス）です。'+(log.groupsLeft?'集団授業 '+log.groupsLeft+'つは、その限に手の空いている先生がいないので先生未割当のままです。':'')+
+    h+='<div class="modalmeta"><b>自動で組みました。</b>'+ba('待機',"tray")+'コマ／'+ba('イレギュラー（赤）',"err")+'／'+ba('イレギュラー（黄）',"warn")+'／'+ba('チェック',"chk")+'。<br>動かした '+moved.length+'コマ。待機に残った個別 '+fail.length+'コマはシフトの席が足りない枠（過不足のマイナス）です。'+(log.groupsLeft?'集団授業 '+log.groupsLeft+'つは、その限にシフトの○がある先生がいないので先生未割当のままです。':'')+
        '気になるところは盤面で手で直してください。<button class="toolbtn" id="prUndo" style="margin-left:6px">元に戻す</button></div>';
     const row=x=>'<tr><td>'+esc(x.why)+'</td><td>'+esc(students[x.sid].name)+'</td><td>'+kl(x.k)+'</td><td>'+
       (x.fail?'<span style="color:var(--err)">'+esc(tn(x.from))+'のまま：'+esc(x.fail)+'</span>':esc(tn(x.from))+' → <b>'+esc(tn(x.to))+'</b>')+'</td></tr>';
