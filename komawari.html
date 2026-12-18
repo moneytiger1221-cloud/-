@@ -4225,79 +4225,163 @@ const near60=v=>typeof v==='number'&&v>=50&&v<=70;
 
 /* ---- 自動配置の中身 ---- */
 let prioUndo=null;
+/* 自動コマ組（2026-12-18 作り直し）
+   盤面全体を「違反の点数」が一番少なくなるように組む。同じ限の中で先生を変える・入れ替えるだけ（限はまたがない）。
+   ・待機のコマはできるだけ全部はめる（シフトの○がある先生の空いた席へ）。シフトの席が足りない枠（過不足のマイナス）は待機に残す
+   ・守ること（重い）：1対2まで、同校同学年・兄弟を隣にしない、担当できない科目（×・シフト備考）、女性希望、1日6コマまで、シフトの○
+   ・なるべく（軽い）：科目継続（同じ科目は同じ先生、通常の先生だとなおよい）、先生の科目兼任、苦手(△)、学年差、新人の科目
+   ・優先：体験生→スタッフかカラー（小学生の女の子は女性のベテラン）、キーパーソン・KK狙い→スタッフ、次にカラーの上から
+   ・もともと先生が付いているコマは、点数が下がるときだけ動かす（むやみに動かさない） */
+const PEN={tray:1000,cap:1e6,adj:400,forbid:400,female:200,day7:300,shift:1500,keep:3,
+  cont:60,contNormal:12,dup:80,weak:40,gap:40,newbie:15,tantou:20,single:60,hole:45,trialNG:300,trialSoft:10,trayPrio:600,
+  /* スタッフに持たせたい順：中2キーパーソン → 中1キーパーソン → 中3 KK狙い。スタッフ以外はカラーの上から */
+  prioBase:{kp2:180,kp1:150,kk:120}, prioColorRate:{yellow:0.25,blue:0.4,green:0.55,white:0.8}};
 function prioAuto(){
   const before={}; komas.forEach(k=>before[k.kid]=k.teacherId);
-  const locked=new Set(), log=[];
-  const inGroup=(tid,k)=>groupClasses.some(g=>g.teacherId===tid&&g.period===k.period&&g.limitNo===k.limitNo&&groupInMode(g));
-  const avail=(tid,k)=>{
-    if(RETIRE.has(tid)||inGroup(tid,k))return false;
+  const stat=()=>({tray:komas.filter(k=>!k.teacherId).length,err:errors.filter(e=>e.level==='err').length,warn:errors.filter(e=>e.level!=='err').length,chk:checks.length});
+  const s0=stat();
+  const isTrial=sid=>isPika(sid);
+  const prioOf=sid=>{ if(isTrial(sid))return 'trial'; const g=nG(students[sid].grade);
+    if(PRIO.kp[sid]&&g==='中2')return 'kp2'; if(PRIO.kp[sid]&&g==='中1')return 'kp1'; if(PRIO.kk[sid]&&g==='中3')return 'kk'; return ''; };
+  const prio={}; Object.keys(students).forEach(sid=>prio[sid]=prioOf(sid));
+  /* 名簿の通常の先生は苗字だけのことがある（在籍の先生は苗字が全員ちがう） */
+  const bySur={}; teachers.forEach(t=>{ bySur[t.name.split(/[\s　]/)[0]]=t.id; bySur[t.name.replace(/[\s　]/g,'')]=t.id; });
+  const normTid=n=>n?(bySur[String(n).replace(/[\s　]/g,'')]||bySur[String(n).split(/[\s　]/)[0]]||null):null;
+  const inGroup=(tid,p,l)=>groupClasses.some(g=>g.teacherId===tid&&g.period===p&&g.limitNo===l&&groupInMode(g));
+  const shiftOK=(tid,k)=>{
+    if(RETIRE.has(tid)||inGroup(tid,k.period,k.limitNo))return false;
     if(MODE==='kou') return kShiftKnown(tid)?kShiftHas(tid,k.period,k.limitNo):slotWorking(k.period,tid,k.limitNo);
     return shiftKnown(tid)?shiftHas(tid,k.period,k.limitNo,k.half||0):slotWorking(k.period,tid,k.limitNo);
   };
-  const overlap=(a,b)=>phasesOf(a).some(ph=>phasesOf(b).indexOf(ph)>=0);
-  const occ=(tid,k,except)=>komas.filter(o=>o!==k&&o!==except&&o.teacherId===tid&&o.period===k.period&&o.limitNo===k.limitNo&&overlap(o,k));
-  const capOK=(others,k)=>phasesOf(k).every(ph=>others.filter(o=>phasesOf(o).indexOf(ph)>=0).length<2);
+  const forbidOf=(tid,k)=>{ const s=students[k.sid]; const lv=skLevelOf(s.grade),col=skSubjectOf(k.subject);
+    const v=(lv&&col)?skGet(tid,lv,col):''; if(v==='×')return 2; if(v==='△')return 1;
+    const n=TNOTE[tid]; if(n&&(n.ng||[]).some(c=>noteSubHit(k.subject,c.sub)&&(!c.grade||s.grade===c.grade)))return 2;
+    if(n&&(n.warn||[]).some(c=>noteSubHit(k.subject,c.sub)&&(!c.grade||s.grade===c.grade)))return 1;
+    if(v)return 0; const w=WEAK[tid]; if(w&&w.forbid&&w.forbid.some(x=>k.subject.includes(x)))return 2;
+    if(w&&w.weak&&w.weak.some(x=>k.subject.includes(x)))return 1; return 0; };
   const clash=(a,b)=>{ if(a.sid===b.sid)return false; const A=students[a.sid],B=students[b.sid];
     if(A.school&&A.school===B.school&&A.grade===B.grade)return true;
     return !!((A.tel1&&A.tel1===B.tel1)||(A.guardian&&A.guardian===B.guardian)); };
-  const forbid=(tid,k)=>{ const s=students[k.sid]; const lv=skLevelOf(s.grade),col=skSubjectOf(k.subject);
-    const v=(lv&&col)?skGet(tid,lv,col):''; if(v==='×')return true; if(v)return false;
-    const w=WEAK[tid]; return !!(w&&w.forbid&&w.forbid.some(x=>k.subject.includes(x))); };
-  const fitsAt=(tid,k,except)=>{ const o=occ(tid,k,except); return capOK(o,k)&&!o.some(x=>clash(x,k)); };
-  function plan(k,tid){
-    if(k.teacherId===tid)return {k,tid};
-    if(!avail(tid,k)||forbid(tid,k))return null;
-    if(fitsAt(tid,k))return {k,tid};
-    if(!k.teacherId)return null;     // 待機のコマは入れ替え先が無い
-    for(const o of occ(tid,k)){
-      if(locked.has(o.kid)||(o.half||0)!==(k.half||0))continue;
-      if(!fitsAt(tid,k,o))continue;
-      if(!avail(k.teacherId,o)||forbid(k.teacherId,o)||!fitsAt(k.teacherId,o,k))continue;
-      return {k,tid,swap:o,swapTo:k.teacherId};
+  const farGap=(a,b)=>{ const A=students[a.sid],B=students[b.sid], ca=gradeCat(A.grade), cb=gradeCat(B.grade);
+    const far=(x,y,gy)=>x==='小'&&(y==='高'||nG(gy)==='中3'); return far(ca,cb,B.grade)||far(cb,ca,A.grade); };
+  /* 1コマを先生 tid に置いたときの、そのコマだけで決まる点数（席の取り合いは別に数える） */
+  const solo=(k,tid)=>{
+    if(!tid)return PEN.tray+(prio[k.sid]&&(prio[k.sid]==='trial'||prio[k.sid]==='kk'||isEngMath(k))?PEN.trayPrio:0);   // 優先の子は待機に回さない
+    let p=0; const s=students[k.sid];
+    if(!shiftOK(tid,k)) p+=PEN.shift;   // シフトは変えられないので、勤務できない限には置かない（待機より重い）
+    const f=forbidOf(tid,k); if(f===2)p+=PEN.forbid; else if(f===1)p+=PEN.weak;
+    if(FEMALE_PREF.has(k.sid)&&teacherById[tid].gender==='男')p+=PEN.female;
+    if(NEWBIE.has(tid)&&!isNewbieFriendly(k.subject,s.grade))p+=PEN.newbie;
+    const nt=normTid(normalTeacher[k.sid+'|'+normSub(k.subject)]); if(nt&&nt!==tid)p+=PEN.contNormal;
+    const pr=prio[k.sid];
+    if(pr==='trial'){
+      const girl=gradeCat(s.grade)==='小'&&s.gender==='女';
+      if(!(tIsColor(tid)||(girl&&tVetFemale(tid))))p+=PEN.trialNG;
+      if(girl&&!tVetFemale(tid))p+=PEN.trialSoft*3;
+      if(!STAFF.has(tid))p+=PEN.trialSoft;
+    }else if(((pr==='kp2'||pr==='kp1')&&isEngMath(k))||pr==='kk'){
+      if(!STAFF.has(tid)){ const c=tColorOf(tid), r=PEN.prioColorRate[c]; p+=Math.round(PEN.prioBase[pr]*(r!==undefined?r:1)); }
     }
-    return null;
-  }
-  function apply(p,why){
-    const from=p.k.teacherId;
-    if(p.swap){ p.swap.teacherId=p.swapTo; log.push({sid:p.swap.sid,k:p.swap,from:p.tid,to:p.swapTo,why:'入れ替え（'+students[p.k.sid].name+'の席を空けた）'}); }
-    if(from!==p.tid){ p.k.teacherId=p.tid; log.push({sid:p.k.sid,k:p.k,from,to:p.tid,why}); }
-    else log.push({sid:p.k.sid,k:p.k,from,to:p.tid,why,keep:true});
-    locked.add(p.k.kid);
-  }
-  /* 1人の生徒のコマ（ks）を、なるべく1人の先生にそろえて置く */
-  function placeStudent(sid,ks,elig,score,why){
-    ks=ks.filter(k=>!locked.has(k.kid)); if(!ks.length)return;
-    const cands=teachers.map(t=>t.id).filter(elig);
-    const rank=cands.map(tid=>({tid,n:ks.filter(k=>plan(k,tid)).length,cur:ks.filter(k=>k.teacherId===tid).length,s:score(tid)}))
-      .sort((a,b)=>(b.n-a.n)||(b.s-a.s)||(b.cur-a.cur));
-    const order=rank.map(r=>r.tid);
-    ks.slice().sort((a,b)=>(PERIODS.indexOf(a.period)-PERIODS.indexOf(b.period))||(a.limitNo-b.limitNo)).forEach(k=>{
-      for(const tid of order){ const p=plan(k,tid); if(p){ apply(p,why); return; } }
-      log.push({sid,k,from:k.teacherId,to:null,why,fail:(k.teacherId&&elig(k.teacherId))?'条件に合う先生のまま（入れ替え先なし）':'条件に合う先生の空きがありません'});
-      if(k.teacherId&&elig(k.teacherId))locked.add(k.kid);
+    if(STAFF.has(tid)&&s.tantouId&&s.tantouId!==tid&&STAFF.has(s.tantouId))p+=PEN.tantou;   // スタッフは自分が担任の子を優先
+    if(before[k.kid]&&before[k.kid]!==tid)p+=PEN.keep;
+    return p;
+  };
+  /* 全体の点数 */
+  function total(){
+    let p=0; const bucket={}, bySS={}, byST={}, daySlots={};
+    komas.forEach(k=>{
+      p+=solo(k,k.teacherId); if(!k.teacherId)return;
+      phasesOf(k).forEach(ph=>{const key=k.teacherId+'|'+k.period+'|'+k.limitNo+'|'+ph;(bucket[key]=bucket[key]||[]).push(k);});
+      const ss=k.sid+'|'+normSub(k.subject); (bySS[ss]=bySS[ss]||new Set()).add(k.teacherId);
+      if(!isTrial(k.sid)){ const st=k.sid+'|'+k.teacherId; (byST[st]=byST[st]||new Set()).add(normSub(k.subject)); }
+      const dk=k.teacherId+'|'+k.period; (daySlots[dk]=daySlots[dk]||new Set()).add(k.limitNo);
     });
+    Object.values(bucket).forEach(arr=>{
+      if(arr.length>2)p+=PEN.cap*(arr.length-2);
+      for(let i=0;i<arr.length;i++)for(let j=i+1;j<arr.length;j++){ if(clash(arr[i],arr[j]))p+=PEN.adj; if(farGap(arr[i],arr[j]))p+=PEN.gap; }
+    });
+    Object.values(bySS).forEach(s=>{ if(s.size>1)p+=PEN.cont*(s.size-1); });
+    Object.values(byST).forEach(s=>{ if(s.size>1)p+=PEN.dup*(s.size-1); });
+    groupClasses.filter(groupInMode).forEach(g=>{ if(!g.teacherId)return; const dk=g.teacherId+'|'+g.period; (daySlots[dk]=daySlots[dk]||new Set()).add(g.limitNo); });
+    Object.entries(daySlots).forEach(([dk,s])=>{ if(s.size>6)p+=PEN.day7*(s.size-6); const [t,per]=dk.split('|'); p+=PEN.hole*holes(s,t,per); });
+    const sl={}; komas.forEach(k=>{ if(!k.teacherId)return; const key=k.period+'|'+k.limitNo; (sl[key]=sl[key]||{}); sl[key][k.teacherId]=(sl[key][k.teacherId]||0)+(k.half?0.5:1); });
+    Object.values(sl).forEach(m=>{ const n=Object.values(m).filter(x=>x>0&&x<=1).length; p+=PEN.single*Math.max(0,n-1); });
+    return p;
   }
-  const sortedBy=(list)=>list.sort((a,b)=>b[1].length-a[1].length);   // コマが多い（組みにくい）生徒から
-  // ① 体験生
-  const P1={}; komas.forEach(k=>{ if(isPika(k.sid))(P1[k.sid]=P1[k.sid]||[]).push(k); });
-  sortedBy(Object.entries(P1)).forEach(([sid,ks])=>{
-    const s=students[sid], girl=gradeCat(s.grade)==='小'&&s.gender==='女';
-    placeStudent(sid,ks,
-      tid=>tIsColor(tid)||(girl&&tVetFemale(tid)),
-      tid=>(girl&&tVetFemale(tid)?100:0)+(STAFF.has(tid)?10:0)-(FEMALE_PREF.has(sid)&&teacherById[tid].gender==='男'?50:0),
-      '体験生');
-  });
-  // ②③ 中2→中1 のキーパーソン（英数） ④ 中3のKK狙い（全科目）
-  const staffOnly=tid=>STAFF.has(tid);
-  [['中2','kp','中2キーパーソン'],['中1','kp','中1キーパーソン'],['中3','kk','中3 KK狙い']].forEach(([gr,flag,why])=>{
-    const P={}; komas.forEach(k=>{ const s=students[k.sid];
-      if(!PRIO[flag][k.sid]||isPika(k.sid)||nG(s.grade)!==gr)return;
-      if(flag==='kp'&&!isEngMath(k))return;
-      (P[k.sid]=P[k.sid]||[]).push(k); });
-    sortedBy(Object.entries(P)).forEach(([sid,ks])=>placeStudent(sid,ks,staffOnly,tid=>0,why));
-  });
-  prioUndo=before;
-  save(); renderAll();
+  const tids=teachers.map(t=>t.id).filter(t=>!RETIRE.has(t));
+  const bySlot={}, byStu={}, byPer={};
+  komas.forEach(k=>{ (bySlot[k.period+'|'+k.limitNo]=bySlot[k.period+'|'+k.limitNo]||[]).push(k);
+    (byStu[k.sid]=byStu[k.sid]||[]).push(k); (byPer[k.period]=byPer[k.period]||[]).push(k); });
+  const grpIn=groupClasses.filter(groupInMode);
+  /* 動かしたときに変わる部分だけを数える（全体を数え直すと遅いので）。
+     ks＝動かすコマ、slots＝先生|期|限、days＝先生|期、sids＝生徒 */
+  /* 先生のその日の空きコマ（入っている限と限のあいだの穴）の数 */
+  /* シフトに○がある限だけを数える（シフトの休みでできる穴は仕方ないので数えない） */
+  const holes=(set,t,per)=>{ if(set.size<2)return 0; const a=[...set]; let n=0;
+    for(let l=Math.min(...a)+1;l<Math.max(...a);l++) if(!set.has(l)&&shiftOK(t,{period:per,limitNo:l,half:0}))n++; return n; };
+  /* その時間に生徒1人だけの先生が何人いるか */
+  const singlesAt=key=>{ const cnt={}; bySlot[key].forEach(k=>{ if(k.teacherId)cnt[k.teacherId]=(cnt[k.teacherId]||0)+(k.half?0.5:1); });
+    return Object.values(cnt).filter(n=>n>0&&n<=1).length; };
+  let singleSlots=[];
+  function part(ks,slots,days,sids){
+    let p=0;
+    ks.forEach(k=>p+=solo(k,k.teacherId));
+    slots.forEach(key=>{ const [t,per,l]=key.split('|'); if(t==='null')return;
+      const here=bySlot[per+'|'+l].filter(k=>k.teacherId===t);
+      [1,2].forEach(ph=>{ const arr=here.filter(k=>phasesOf(k).indexOf(ph)>=0);
+        if(arr.length>2)p+=PEN.cap*(arr.length-2);
+        for(let i=0;i<arr.length;i++)for(let j=i+1;j<arr.length;j++){ if(clash(arr[i],arr[j]))p+=PEN.adj; if(farGap(arr[i],arr[j]))p+=PEN.gap; } }); });
+    days.forEach(key=>{ const [t,per]=key.split('|'); if(t==='null')return; const set=new Set();
+      byPer[per].forEach(k=>{ if(k.teacherId===t)set.add(k.limitNo); }); grpIn.forEach(g=>{ if(g.teacherId===t&&g.period===per)set.add(g.limitNo); });
+      if(set.size>6)p+=PEN.day7*(set.size-6);
+      p+=PEN.hole*holes(set,t,per); });
+    /* 1対1の席はその時間に1組だけ（コマチェックシート）。それより多い1対1は点数を引く */
+    singleSlots.forEach(key=>{ p+=PEN.single*Math.max(0,singlesAt(key)-1); });
+    sids.forEach(sid=>{ const bySS={}, byST={};
+      byStu[sid].forEach(k=>{ if(!k.teacherId)return; const ss=normSub(k.subject); (bySS[ss]=bySS[ss]||new Set()).add(k.teacherId);
+        if(!isTrial(sid))(byST[k.teacherId]=byST[k.teacherId]||new Set()).add(ss); });
+      Object.values(bySS).forEach(x=>{ if(x.size>1)p+=PEN.cont*(x.size-1); });
+      Object.values(byST).forEach(x=>{ if(x.size>1)p+=PEN.dup*(x.size-1); }); });
+    return p;
+  }
+  /* k を t に（o があれば o を k の元の先生に）したときに点数がいくつ変わるか */
+  function delta(k,t,o){
+    const old=k.teacherId, per=k.period, l=k.limitNo;
+    const ks=o?[k,o]:[k], slots=[old+'|'+per+'|'+l,t+'|'+per+'|'+l], days=[old+'|'+per,t+'|'+per], sids=o?[k.sid,o.sid]:[k.sid];
+    singleSlots=[per+'|'+l];
+    const b0=part(ks,slots,days,sids);
+    k.teacherId=t; if(o)o.teacherId=old;
+    const b1=part(ks,slots,days,sids);
+    k.teacherId=old; if(o)o.teacherId=t;
+    return b1-b0;
+  }
+  const start=total();
+  /* 待機・優先の子から先に、何周か回して点数が下がる動きだけ残す */
+  const order=komas.slice().sort((a,b)=>(!!a.teacherId-!!b.teacherId)||((prio[b.sid]?1:0)-(prio[a.sid]?1:0)));
+  for(let pass=0;pass<12;pass++){
+    let improved=false;
+    for(const k of order){
+      const old=k.teacherId; let best=0, bestT=old, bestSwap=null;
+      for(const t of tids){
+        if(t===old||!shiftOK(t,k))continue;
+        const d=delta(k,t,null); if(d<best){best=d;bestT=t;bestSwap=null;}
+        // 入れ替え：t がその枠で持っているコマと交換（相手は k の元の先生へ。元が待機なら相手が待機へ）
+        for(const o of bySlot[k.period+'|'+k.limitNo]){
+          if(o===k||o.teacherId!==t||(o.half||0)!==(k.half||0))continue;
+          const d2=delta(k,t,o); if(d2<best){best=d2;bestT=t;bestSwap=o;}
+        }
+      }
+      if(old){ const d=delta(k,null,null); if(d<best){best=d;bestT=null;bestSwap=null;} }
+      if(bestT!==old){ k.teacherId=bestT; if(bestSwap)bestSwap.teacherId=old; improved=true; }
+    }
+    if(!improved)break;
+  }
+  const cur=total();
+  const log=[];
+  komas.forEach(k=>{ if(before[k.kid]!==k.teacherId)log.push({sid:k.sid,k,from:before[k.kid],to:k.teacherId,why:prio[k.sid]==='trial'?'体験生':prio[k.sid]==='kp2'?'中2キーパーソン':prio[k.sid]==='kp1'?'中1キーパーソン':prio[k.sid]==='kk'?'中3 KK狙い':(before[k.kid]?'違反を減らす':'待機からはめる')}); });
+  komas.forEach(k=>{ if(!k.teacherId)log.push({sid:k.sid,k,from:null,to:null,why:'待機のまま',fail:'シフトの空き席が無い（過不足のマイナス）か、ルールに合う先生がいない'}); });
+  prioUndo=before; save(); renderAll();
+  log.score={start,end:cur}; log.stats={before:s0,after:stat()};
   return log;
 }
 function prioUndoNow(){
@@ -4315,7 +4399,8 @@ function openPrio(log){
   let h='';
   if(log){
     const moved=log.filter(x=>!x.keep&&!x.fail), keep=log.filter(x=>x.keep), fail=log.filter(x=>x.fail);
-    h+='<div class="modalmeta"><b>自動で配置しました。</b>動かした '+moved.length+'コマ／もともと条件どおり '+keep.length+'コマ／置けなかった '+fail.length+'コマ。'+
+    const st=log.stats||{before:{},after:{}}, ba=(lb,k)=>lb+' '+st.before[k]+'→<b>'+st.after[k]+'</b>';
+    h+='<div class="modalmeta"><b>自動で組みました。</b>'+ba('待機',"tray")+'コマ／'+ba('イレギュラー（赤）',"err")+'／'+ba('イレギュラー（黄）',"warn")+'／'+ba('チェック',"chk")+'。<br>動かした '+moved.length+'コマ。待機に残った '+fail.length+'コマはシフトの席が足りない枠（過不足のマイナス）です。'+
        '気になるところは盤面で手で直してください。<button class="toolbtn" id="prUndo" style="margin-left:6px">元に戻す</button></div>';
     const row=x=>'<tr><td>'+esc(x.why)+'</td><td>'+esc(students[x.sid].name)+'</td><td>'+kl(x.k)+'</td><td>'+
       (x.fail?'<span style="color:var(--err)">'+esc(tn(x.from))+'のまま：'+esc(x.fail)+'</span>':esc(tn(x.from))+' → <b>'+esc(tn(x.to))+'</b>')+'</td></tr>';
@@ -4328,8 +4413,11 @@ function openPrio(log){
     h+=PIKA?('<b>体験生一覧</b>：'+esc(PIKA.file)+'（'+PIKA.rows.length+'名）→ この盤面にいる体験生 <b>'+pk.length+'名</b>'+
       (pikaMiss.length?'<br><span class="muted">名簿に見つからない '+pikaMiss.length+'名：'+esc(pikaMiss.map(r=>r.sei+r.mei+'('+r.grade+(r.result?'・'+r.result:'')+')').join('、'))+'</span>':''))
       :'<b>体験生一覧がまだありません。</b>上の「取込」タブで「ピカピカ_データ_…xlsx」を取り込んでください（無くても下の印の分だけ配置できます）。';
-    h+='<br>ルール：体験生はスタッフかカラー（ホワイト以外）の先生／小学生の女の子はなるべく女性のベテラン（在籍2学期以上）／体験生の担当はなるべく1人にそろえる。'+
-       '<br>スタッフの優先：体験生 → 中2キーパーソン（英数）→ 中1キーパーソン（英数）→ 中3 KK狙い（全科目）。</div>';
+    h+='<br><b>盤面ぜんぶ</b>を、シフトの○がある限の中で組み直します（限はまたぎません）。待機のコマもはめます。'+
+       '<br>守る：1対2まで／同校同学年・兄弟を隣にしない／担当できない科目／女性希望／1日6コマまで／1対1は同じ時間に1組だけ／シフトの○の間に空きコマを作らない'+
+       '<br>なるべく：同じ科目は同じ先生（通常の先生だとなおよい）／先生の科目兼任をしない／苦手(△)・学年差・新人の科目を避ける／スタッフは自分が担任の子'+
+       '<br>体験生：スタッフかカラー（ホワイト以外）、小学生の女の子は女性のベテラン（在籍2学期以上）、担当は1人にそろえる'+
+       '<br>スタッフに持たせる順：体験生 → 中2キーパーソン（英数）→ 中1キーパーソン（英数）→ 中3 KK狙い（全科目）。スタッフの次はカラーの上（イエロー→ブルー→グリーン）から。</div>';
     const cand=(gr)=>Object.values(students).filter(s=>nG(s.grade)===gr&&komas.some(k=>k.sid===s.id&&isEngMath(k))&&!isPika(s.id))
       .map(s=>({s,g:latestEngMath(s.id)})).filter(x=>prioShowAll||PRIO.kp[x.s.id]||(x.g&&(near60(x.g.eigo)||near60(x.g.sugaku))))
       .sort((a,b)=>(+!!PRIO.kp[b.s.id])-(+!!PRIO.kp[a.s.id])||a.s.id.localeCompare(b.s.id));
@@ -4354,7 +4442,7 @@ function openPrio(log){
   document.querySelectorAll('.prkp,.prkk').forEach(c=>c.onchange=()=>{
     const f=c.classList.contains('prkp')?'kp':'kk'; if(c.checked)PRIO[f][c.dataset.sid]=1; else delete PRIO[f][c.dataset.sid]; savePrio(); });
   if(q('prRun'))q('prRun').onclick=()=>{
-    if(!confirm('体験生と印を付けた生徒の先生を、ルールどおりに自動で置き直します。\n（入れ替えで他の生徒の先生も変わることがあります。あとで「元に戻す」で戻せます）\nよろしいですか？'))return;
+    if(!confirm('盤面ぜんぶの先生を、ルールどおりに自動で組み直します（シフトの○の中だけ）。\nあとで「元に戻す」で戻せます。よろしいですか？'))return;
     openPrio(prioAuto()); };
 }
 document.getElementById('btnPrio').onclick=()=>openPrio();
