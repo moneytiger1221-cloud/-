@@ -1341,6 +1341,8 @@ const digits=s=>(s||'').replace(/\D/g,'');
 const noSpace=s=>(s||'').replace(/[\s　"]/g,'');
 let teachers=[], teacherById={}, RETIRE=new Set(), STAFF=new Set(), NEWBIE=new Set(),
     teacherByNoSpace={}, tByRef={};
+/* 名簿を出したあとでキャンセルになった講習のコマ。キーは 生徒番号|期|限|科目（正規化）。値は理由のメモ */
+let KOMA_CANCEL={}; try{KOMA_CANCEL=JSON.parse(LS.get('komawari_cancel_v1')||'{}')||{};}catch(e){}
 function buildTeachersFromCSV(csvText){
   /* 先生名簿のCSVでないもの（PDFなど）が入っていたら、棚にあるいちばん新しい正しい先生名簿で代わりにする（2026-12-14） */
   window.__badTeacherCsv='';
@@ -1936,6 +1938,7 @@ function buildDataFromCSV(csvText){
       const period=m[1];const timeStr=m[2].replace('：',':');
       if(periodsK.indexOf(period)<0)continue;                // 合宿など対象外の期はスキップ
       const lim=t2lK[timeStr];if(!lim)continue;
+      if(KOMA_CANCEL[s.id+'|'+period+'|'+lim+'|'+normSub(sub)])continue;   // 名簿のあとでキャンセルになったコマ（チャットで受けた変更）
       if(GROUP_RE.test(sub)){groupRaw.push({sid:s.id,subject:normSub(sub),period,limitNo:lim});continue;}
       const kid=s.id+'#'+i;
       if(isTimeF(tea)||!tea){                                // 先生未定 → 待機スペースへ
@@ -4233,7 +4236,10 @@ let prioUndo=null;
    ・優先：体験生→スタッフかカラー（小学生の女の子は女性のベテラン）、キーパーソン・KK狙い→スタッフ、次にカラーの上から
    ・もともと先生が付いているコマは、点数が下がるときだけ動かす（むやみに動かさない） */
 const PEN={tray:1000,cap:1e6,adj:400,forbid:400,female:200,day7:300,shift:1500,keep:3,
-  cont:60,contNormal:12,dup:80,weak:40,gap:40,newbie:15,tantou:20,single:60,hole:45,trialNG:300,trialSoft:10,trayPrio:600,
+  cont:60,contNormal:12,dup:80,weak:40,gap:40,newbie:15,tantou:20,single:60,hole:45,
+  girlMale:25,      // 女子はなるべく女性の先生（女性希望の子は別に重い）
+  koukouShort:6,    // 高校生はなるべく在籍の長い先生：6学期に足りない1学期ごとに
+trialNG:300,trialSoft:10,trayPrio:600,
   /* スタッフに持たせたい順：中2キーパーソン → 中1キーパーソン → 中3 KK狙い。スタッフ以外はカラーの上から */
   prioBase:{kp2:180,kp1:150,kk:120}, prioColorRate:{yellow:0.25,blue:0.4,green:0.55,white:0.8}};
 function prioAuto(){
@@ -4272,6 +4278,8 @@ function prioAuto(){
     if(!shiftOK(tid,k)) p+=PEN.shift;   // シフトは変えられないので、勤務できない限には置かない（待機より重い）
     const f=forbidOf(tid,k); if(f===2)p+=PEN.forbid; else if(f===1)p+=PEN.weak;
     if(FEMALE_PREF.has(k.sid)&&teacherById[tid].gender==='男')p+=PEN.female;
+    else if(s.gender==='女'&&teacherById[tid].gender==='男')p+=PEN.girlMale;
+    if(gradeCat(s.grade)==='高'){ const tm=teacherById[tid].terms; p+=PEN.koukouShort*Math.max(0,6-(isNaN(tm)?0:tm)); }
     if(NEWBIE.has(tid)&&!isNewbieFriendly(k.subject,s.grade))p+=PEN.newbie;
     const nt=normTid(normalTeacher[k.sid+'|'+normSub(k.subject)]); if(nt&&nt!==tid)p+=PEN.contNormal;
     const pr=prio[k.sid];
