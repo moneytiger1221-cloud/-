@@ -4575,6 +4575,30 @@ async function importShift(file){
 window.JUKU_IMPORT=Object.assign(window.JUKU_IMPORT||{}, {shift:importShift});
 applyStoredShift();
 
+/* ============ チャットで直したコマ組を届ける（2026-12-19） ============
+   チャット（Claude）が組み直した結果を patches/koma.json に置く。開いたときに1回だけ「反映しますか？」と聞いて、
+   はいなら中身（配置・集団・シフト・キャンセルなど）をこの端末に書き込み、読み直す。書き込んだものはスプシ同期でほかの端末にも届く。
+   反映したかどうかは komawari_patch_done_v1 に残すので、同じ変更を2回聞かない。 */
+function patchHash(str){ let h=5381; str=String(str||''); for(let i=0;i<str.length;i++)h=((h<<5)+h+str.charCodeAt(i))|0; return (h>>>0).toString(36); }
+async function checkKomaPatch(){
+  try{
+    const r=await fetch('patches/koma.json?t='+Date.now(),{cache:'no-store'}); if(!r.ok)return;
+    const pt=await r.json(); if(!pt||!pt.id||!pt.kv)return;
+    let done={}; try{done=JSON.parse(LS.get('komawari_patch_done_v1')||'{}')||{};}catch(e){}
+    if(done[pt.id])return;
+    const same=!pt.expect||patchHash(LS.get(LSK))===pt.expect;
+    const msg='チャットで直したコマ組が届いています。\n\n'+(pt.note||'')+'\n\n'+
+      (same?'今の盤面に反映しますか？（反映前の状態は、取込タブの「元に戻す」で戻せます）'
+           :'※ 直したあとに、この端末で盤面を動かしています。反映すると、その動かした分は上書きされます。\nそれでも反映しますか？');
+    if(!confirm(msg)){ done[pt.id]='skip:'+new Date().toISOString(); LS.set('komawari_patch_done_v1',JSON.stringify(done)); return; }
+    try{ if(JUKU_LS.snapshot) await JUKU_LS.snapshot('kv_koma','チャットの変更を反映する前','import'); }catch(e){}
+    Object.keys(pt.kv).forEach(k=>{ const v=pt.kv[k]; if(v===null)LS.del(k); else LS.set(k,v); });
+    done[pt.id]=new Date().toISOString(); LS.set('komawari_patch_done_v1',JSON.stringify(done));
+    setTimeout(()=>location.reload(),800);
+  }catch(e){}
+}
+setTimeout(checkKomaPatch,1500);
+
 function renderAll(){matchPika();computeSeq();buildStudentNameIndex();computeCompat();computeErrors();computeChecks();renderTabs();renderBoard();renderCounters();wireCounters();renderPanel();}
 applyMode();
 if(PERIODS.indexOf(activePeriod)<0)activePeriod=PERIODS[0]||'';
