@@ -1398,6 +1398,9 @@ function forestaKey(subject,grade){
   return grade+' '+s;
 }
 // 新人先生に任せたい科目（小学算数・小学英語・中学数学・中学英語）
+/* 経験の浅い先生：先生情報で「新人」にした先生か、在籍1学期以下の先生（スタッフは除く） */
+const NEWBIE_TERMS=1;
+function isNewbieLike(tid){ const t=teacherById[tid]; if(!t||STAFF.has(tid))return false; return NEWBIE.has(tid)||(!isNaN(t.terms)&&t.terms<=NEWBIE_TERMS); }
 function isNewbieFriendly(subject,grade){
   const s=normSub(subject), c=gradeCat(grade);
   if(/小英語|小学英語/.test(s))return true;
@@ -2882,6 +2885,21 @@ function computeChecks(){
         addChk('warn','学年差',`${arr[i].period} ${arr[i].limitNo}限 ${tShort(arr[i].teacherId)}先生：${A.grade}${A.name} と ${B.grade}${B.name} が同じ枠（小学生と高校生/中3の組合せは避けたい）`,
           {period:arr[i].period,kid:arr[i].kid});
     }});
+  // ⑦' 新人先生が、直近のテストで40点未満の科目を持っていないか（成績ツールの最新回。2026-12-19）
+  //    ここでの新人＝先生情報で「新人」にした先生＋在籍1学期以下の先生（スタッフは除く）
+  (function(){
+    let gs=null; try{gs=JSON.parse(LS.get('gradeTracker_v1')||'null');}catch(e){}
+    if(!gs)return;
+    const F={'英語':'eigo','数学':'sugaku','国語':'kokugo','理科':'rika','社会':'shakai'};
+    komas.forEach(k=>{
+      if(!k.teacherId||!isNewbieLike(k.teacherId))return;
+      const c=core5(k.subject), f=F[c]; if(!f)return;
+      const st=gs[k.sid]; if(!st||!st.scores)return;
+      const sc=st.scores, ks=Object.keys(sc).filter(x=>typeof sc[x][f]==='number').sort((a,b)=>(sc[b].year-sc[a].year)||(sc[b].kai-sc[a].kai));
+      if(!ks.length)return; const v=sc[ks[0]][f];
+      if(v<40) addChk('err','新人40点',`${tShort(k.teacherId)}先生（在籍${NEWBIE.has(k.teacherId)?'新人':teacherById[k.teacherId].terms+'学期'}） ${k.period} ${k.limitNo}限：${students[k.sid].name}の${c}は直近のテストが${v}点（40点未満）。新人ではなく経験のある先生に`,{period:k.period,kid:k.kid});
+    });
+  })();
   // ⑦ 新人先生：担当科目と教材(フォレスタ)の種類
   NEWBIE.forEach(tid=>{
     PERIODS.forEach(p=>{
@@ -3433,8 +3451,8 @@ function renderCounters(){
 }
 const FILTERS=[['all','すべて'],['継続','科目継続'],['先生重複','先生の科目兼任'],['隣接','隣接'],['苦手','苦手/不可'],['備考','シフト備考'],['定員','定員'],['性別','性別']];
 // チェックシートは講習用と新学期用で別物。モードに応じて項目を出し分ける。
-const CHK_FILTERS_KOU=[['all','すべて'],['コマ数','コマ数/休憩'],['集団定員','集団定員'],['スタッフ集団','スタッフ集団'],['教材','教材(フォレスタ)'],['担任','担任'],['新人','新人/メンター'],['新人科目','新人の科目'],['学年差','学年差']];
-const CHK_FILTERS_NOR=[['all','すべて'],['学年科目','学年科目を揃える'],['担任','担任'],['新人','新人/メンター'],['新人科目','新人の科目'],['学年差','学年差']];
+const CHK_FILTERS_KOU=[['all','すべて'],['コマ数','コマ数/休憩'],['集団定員','集団定員'],['スタッフ集団','スタッフ集団'],['教材','教材(フォレスタ)'],['担任','担任'],['新人','新人/メンター'],['新人科目','新人の科目'],['新人40点','新人×40点未満'],['学年差','学年差']];
+const CHK_FILTERS_NOR=[['all','すべて'],['学年科目','学年科目を揃える'],['担任','担任'],['新人','新人/メンター'],['新人科目','新人の科目'],['新人40点','新人×40点未満'],['学年差','学年差']];
 function chkFilters(){return MODE==='kou'?CHK_FILTERS_KOU:CHK_FILTERS_NOR;}
 function visibleChecks(){return checks.filter(chkInSheet);}
 /* パネルのタブ（イレギュラー / チェックシート） */
@@ -4253,6 +4271,12 @@ function prioAuto(){
   const prioOf=sid=>{ if(isTrial(sid))return 'trial'; const g=nG(students[sid].grade);
     if(PRIO.kp[sid]&&g==='中2')return 'kp2'; if(PRIO.kp[sid]&&g==='中1')return 'kp1'; if(PRIO.kk[sid]&&g==='中3')return 'kk'; return ''; };
   const prio={}; Object.keys(students).forEach(sid=>prio[sid]=prioOf(sid));
+  /* 直近のテストが40点未満の科目（新人には持たせない） */
+  let gsAll=null; try{gsAll=JSON.parse(LS.get('gradeTracker_v1')||'null');}catch(e){}
+  const FLD={'英語':'eigo','数学':'sugaku','国語':'kokugo','理科':'rika','社会':'shakai'};
+  const low40=k=>{ const f=FLD[core5(k.subject)], st=gsAll&&gsAll[k.sid]; if(!f||!st||!st.scores)return false;
+    const sc=st.scores, ks=Object.keys(sc).filter(x=>typeof sc[x][f]==='number').sort((a,b)=>(sc[b].year-sc[a].year)||(sc[b].kai-sc[a].kai));
+    return ks.length>0&&sc[ks[0]][f]<40; };
   /* 名簿の通常の先生は苗字だけのことがある（在籍の先生は苗字が全員ちがう） */
   const bySur={}; teachers.forEach(t=>{ bySur[t.name.split(/[\s　]/)[0]]=t.id; bySur[t.name.replace(/[\s　]/g,'')]=t.id; });
   const normTid=n=>n?(bySur[String(n).replace(/[\s　]/g,'')]||bySur[String(n).split(/[\s　]/)[0]]||null):null;
@@ -4283,6 +4307,7 @@ function prioAuto(){
     else if(s.gender==='女'&&teacherById[tid].gender==='男')p+=PEN.girlMale;
     if(gradeCat(s.grade)==='高'){ const tm=teacherById[tid].terms; p+=PEN.koukouShort*Math.max(0,6-(isNaN(tm)?0:tm)); }
     if(NEWBIE.has(tid)&&!isNewbieFriendly(k.subject,s.grade))p+=PEN.newbie;
+    if(isNewbieLike(tid)&&low40(k))p+=PEN.forbid;   // 直近40点未満の科目は経験の浅い先生に持たせない
     const nt=normTid(normalTeacher[k.sid+'|'+normSub(k.subject)]); if(nt&&nt!==tid)p+=PEN.contNormal;
     const pr=prio[k.sid];
     if(pr==='trial'){
