@@ -450,7 +450,8 @@ body.trayh-x .traycnt2{top:2px;}
   .tabs{margin:8px 8px 0;overflow-x:auto;scrollbar-width:none;}
   .tabs::-webkit-scrollbar{display:none;}
   .tab{padding:7px 14px;font-size:13px;flex:0 0 auto;}
-  .boardbox,#board{overflow-x:auto;-webkit-overflow-scrolling:touch;}
+  /* #board を横スクロールの箱にすると、待機（下に貼り付け）が盤面の一番下に行ってしまうので、スクロールは .boardpane だけにする */
+  .boardpane{-webkit-overflow-scrolling:touch;}
 }
 </style>
 </head>
@@ -4599,7 +4600,19 @@ async function checkKomaPatch(){
 }
 setTimeout(checkKomaPatch,1500);
 
-function renderAll(){matchPika();computeSeq();buildStudentNameIndex();computeCompat();computeErrors();computeChecks();renderTabs();renderBoard();renderCounters();wireCounters();renderPanel();}
+/* 盤面の箱の下端を、いつも画面の下端にそろえる。こうすると盤面をスクロールしても待機の段が画面の下に残る（社内ツールと同じ）。
+   上に案内や警告が増えて盤面の位置が下がっても、画面からはみ出さない（2026-12-19） */
+function fitBoardPane(){
+  const bp=document.querySelector('.boardpane'); if(!bp)return;
+  const top=Math.max(0,bp.getBoundingClientRect().top);
+  bp.style.maxHeight=Math.max(160,Math.floor(window.innerHeight-top-8))+'px';
+}
+window.addEventListener('resize',fitBoardPane);
+window.addEventListener('scroll',fitBoardPane,{passive:true});
+function renderAll(){matchPika();computeSeq();buildStudentNameIndex();computeCompat();computeErrors();computeChecks();renderTabs();renderBoard();renderCounters();wireCounters();renderPanel();fitBoardPane();}
+/* 上の案内が出たり消えたりして盤面の位置が変わったときも合わせ直す */
+try{ new ResizeObserver(()=>fitBoardPane()).observe(document.querySelector('.topbar')||document.body); }catch(e){}
+setTimeout(fitBoardPane,300); setTimeout(fitBoardPane,1500);
 applyMode();
 if(PERIODS.indexOf(activePeriod)<0)activePeriod=PERIODS[0]||'';
 renderModeUI();loadLinkData();renderLegend();renderAll();
