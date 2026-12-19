@@ -1625,7 +1625,7 @@ function kousyuTable(times){
 }
 const students={};
 let komas=[]; // board-eligible komas (1対2)：現在のモードのもの
-let skipped=0, unmatchedN=0;   // skipped=講習で読み捨て / unmatchedN=通常で先生が照合できず待機に落ちた数
+let skipped=0, unmatchedN=0, unknownT={};   // skipped=講習で読み捨て / unmatchedN=通常で先生が照合できず待機に落ちた数
 /* --- モード（講習 / 通常）--- */
 const LSMODE='komawari_mode_v1';
 let MODE=(function(){try{return LS.get(LSMODE)||'kou';}catch(e){return 'kou';}})();
@@ -1827,7 +1827,7 @@ function buildDataFromCSV(csvText){
   Object.keys(students).forEach(k=>delete students[k]);
   Object.keys(normalTeacher).forEach(k=>delete normalTeacher[k]);
   Object.keys(normalSubs).forEach(k=>delete normalSubs[k]);
-  komasK.length=0;komasN.length=0;groupClasses.length=0;skipped=0;unmatchedN=0;
+  komasK.length=0;komasN.length=0;groupClasses.length=0;skipped=0;unmatchedN=0;unknownT={};
   const sRows=parseCSV(csvText);sRows.shift();
   // --- 事前スキャン: 期と時限をCSVから自動検出（夏期A〜D/冬期など何でも対応） ---
   const perSet={}, timeSet={}, dayTimeSet={};
@@ -1946,7 +1946,8 @@ function buildDataFromCSV(csvText){
         komasK.push({kid,sid:s.id,subject:sub,period,limitNo:lim,teacherId:null});
       }else{
         const tid=tByRef[tea];
-        if(!tid){skipped++;continue;}
+        /* 先生名簿にいない先生（名簿を出したあとに戻ってきた先生など）のコマは、捨てずに待機に置いて名前を知らせる（2026-12-19） */
+        if(!tid){skipped++;unknownT[tea]=(unknownT[tea]||0)+1;komasK.push({kid,sid:s.id,subject:sub,period,limitNo:lim,teacherId:null});continue;}
         komasK.push({kid,sid:s.id,subject:sub,period,limitNo:lim,teacherId:tid});
       }
     }
@@ -1960,7 +1961,7 @@ function buildDataFromCSV(csvText){
     gc.roster.push({sid:g.sid,subject:g.subject});});
   mergeManualGroups();
   applyMode();
-  lastImportInfo={students:rowCount,komas:komasK.length,komasN:komasN.length,groups:groupClasses.length,skipped,unmatchedN};
+  lastImportInfo={students:rowCount,komas:komasK.length,komasN:komasN.length,groups:groupClasses.length,skipped,unmatchedN,unknownT:Object.assign({},unknownT)};
 }
 function isTargetStudent(sid,subN){return !(normalSubs[sid]&&normalSubs[sid].has(subN));} // 講習で集団受講だが通常授業で同科目未受講
 
@@ -4693,8 +4694,9 @@ function teacherWarn(){
     msg='名簿に先生名が入っているのに、今の先生名簿と照らし合わせられなかったコマが' +
         (i.unmatchedN?'<b>'+i.unmatchedN+'コマ</b>（待機に落ちています）':'') +
         (i.unmatchedN&&i.skipped?'、':'') +
-        (i.skipped?'講習で<b>'+i.skipped+'件</b>':'') + 'あります。' +
-        'この学期の先生名簿と合っていないかもしれません。';
+        (i.skipped?'講習で<b>'+i.skipped+'コマ</b>（待機に置いています）':'') + 'あります。' +
+        (i.unknownT&&Object.keys(i.unknownT).length?'<br>先生名簿にいない先生：<b>'+Object.keys(i.unknownT).map(function(n){return esc(n)+'（'+i.unknownT[n]+'コマ）';}).join('、')+'</b>。'+
+          '社内システムで稼働中に戻してから先生名簿（teacher〜.csv）を出し直し、取込タブで取り込んでください。':'この学期の先生名簿と合っていないかもしれません。');
   }else if(term&&!mine){
     var src=JUKU_ROSTER.terms().filter(function(t){ return !!JUKU_ROSTER.entry(t,'teacher'); });
     msg='<b>'+term+'</b>の先生名簿は棚にありません。いま出ている先生 '+teachers.length+'名は' +
