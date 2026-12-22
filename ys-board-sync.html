@@ -14098,7 +14098,8 @@ var JUKU_SYNC = (function(){
         if (isBeforePeriod(firstInScope(sorted[0]))) {
           /* 周知前に聞いていた名前：期間内に聞いたぶんは全部ノーカン（同じ先生が聞き直した場合も） */
           inPer.forEach((r) => invalid.add(r.id));
-          if (sorted.length >= 2 && teacherIds.size >= 2) list.push({ kind: "pre", studentName, referralName, records: sorted });
+          /* 同じ先生が周知前と期間内に聞き直した場合（例：ある生徒→みほん たろう 平湯先生 9/28・10/28）も、ノーカンになるので一覧に出す（2026-12-22） */
+          list.push({ kind: "pre", studentName, referralName, records: sorted });
           return;
         }
         if (sorted.length < 2 || teacherIds.size < 2) return;
@@ -15306,12 +15307,12 @@ ${mPts}pt${mGoal}
               const t = teachers.find((t2) => t2.id === r.teacherId);
               const pre = g.kind === "pre", before = pre && isBeforePeriod(firstInScope(r));
               const isFirst = !pre && idx === 0;
-              const tag = pre ? before ? "\u5468\u77E5\u524D" : "\u30CE\u30FC\u30AB\u30F3" : isFirst ? "\u6709\u52B9" : "\u88AB\u308A";
+              const tag = pre ? before ? (datesOf(r).some(inPeriod) ? "\u5468\u77E5\u524D\u2192\u671F\u9593\u5185\u306B\u805E\u304D\u76F4\u3057\uFF08\u30CE\u30FC\u30AB\u30F3\uFF09" : "\u5468\u77E5\u524D") : "\u30CE\u30FC\u30AB\u30F3" : isFirst ? "\u6709\u52B9" : "\u88AB\u308A";
               return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 6, padding: "6px 8px", borderRadius: 8, marginBottom: 4, background: isFirst ? "#052e16" : before ? "#111827" : "#1e1010", border: `1px solid ${isFirst ? "#166534" : before ? "#334155" : "#7c1d1d"}` }, children: [
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontSize: 9, fontWeight: 700, color: isFirst ? "#4ade80" : before ? "#94a3b8" : "#f87171", flexShrink: 0, borderRadius: 4, padding: "1px 5px", background: isFirst ? "#022c22" : before ? "#1f2937" : "#2d0a0a" }, children: tag }),
                 /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { flex: 1, minWidth: 0 }, children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 12, color: "#e2e8f0" }, children: t?.name || r.teacherNameRaw || "\u62C5\u5F53\u4E0D\u660E" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 9, color: "#475569" }, children: firstInScope(r) || r.date })
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 9, color: "#475569" }, children: pre ? (datesOf(r).filter(inScope).map((d) => d.slice(5).split("-").map(Number).join("/")).join("\u30FB") || r.date) : (firstInScope(r) || r.date) })
                 ] }),
                 !isFirst && !pre && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
                   "button",
