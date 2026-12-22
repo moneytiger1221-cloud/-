@@ -4301,7 +4301,8 @@ function prioAuto(){
   const isTrial=sid=>taikenOf(sid)==='o';
   const prioOf=sid=>{ if(isTrial(sid))return 'trial'; const g=nG(students[sid].grade);
     /* キーパーソンの印は使わない（2026-12-22 カネコさん：ルールが難しいのでなしに）。印のデータは残してある */
-    if(PRIO.kk[sid]&&g==='中3')return 'kk'; return ''; };
+    /* 中3 KK狙いの印も使わない（2026-12-22） */
+    return ''; };
   const prio={}; Object.keys(students).forEach(sid=>prio[sid]=prioOf(sid));
   /* 直近のテストが40点未満の科目（新人には持たせない） */
   let gsAll=null; try{gsAll=JSON.parse(LS.get('gradeTracker_v1')||'null');}catch(e){}
@@ -4585,7 +4586,7 @@ function openPrio(log){
        '<br>なるべく：同じ科目は同じ先生（通常の先生だとなおよい）／先生の科目兼任をしない／苦手(△)・学年差・新人の科目を避ける／スタッフは自分が担任の子'+
        '<br>体験生：スタッフかカラー（ホワイト以外）か下で印を付けた先生。小学生の女の子は女性のベテラン（在籍2学期以上）もよい。どれもいなければ男性より女性のベテラン。担当は1人にそろえる'+
        (MODE==='kou'?'<br>スタッフ（講習）：シフトの○ではなく、下の早番（1〜5限）・遅番（3〜8限）の中で、集団も入れて1日4コマまで。なるべく連続させる':'')+
-       '<br>スタッフに持たせる順：体験生 → 中3 KK狙い（全科目）。スタッフの次はカラーの上（イエロー→ブルー→グリーン）から。</div>';
+       '<br>スタッフに持たせる順：体験生。スタッフの次はカラーの上（イエロー→ブルー→グリーン）から。</div>';
     const cand=(gr)=>Object.values(students).filter(s=>nG(s.grade)===gr&&komas.some(k=>k.sid===s.id&&isEngMath(k))&&!isPika(s.id))
       .map(s=>({s,g:latestEngMath(s.id)})).filter(x=>prioShowAll||PRIO.kp[x.s.id]||(x.g&&(near60(x.g.eigo)||near60(x.g.sugaku))))
       .sort((a,b)=>(+!!PRIO.kp[b.s.id])-(+!!PRIO.kp[a.s.id])||a.s.id.localeCompare(b.s.id));
@@ -4599,11 +4600,7 @@ function openPrio(log){
     }
     h+='<div class="modaltbl" style="flex:0 0 auto"><div style="margin:4px 0"><b>体験生を持ってよい先生</b> <span class="muted" style="font-size:12px">（スタッフ・カラーの先生のほかに）</span></div><div style="display:flex;flex-wrap:wrap;gap:4px 12px">'+
        teachers.filter(t=>!RETIRE.has(t.id)&&!STAFF.has(t.id)&&!tIsColor(t.id)).map(t=>'<label style="font-size:13px;white-space:nowrap"><input type="checkbox" class="prtok" data-tid="'+t.id+'"'+(TRIAL_OK.has(t.id)?' checked':'')+'> '+esc(t.name)+'</label>').join('')+'</div></div>';
-    h+='<div class="modaltbl">';
-    const kk=Object.values(students).filter(s=>nG(s.grade)==='中3'&&komas.some(k=>k.sid===s.id)&&!isPika(s.id)).sort((a,b)=>(+!!PRIO.kk[b.id])-(+!!PRIO.kk[a.id])||a.id.localeCompare(b.id));
-    h+='<div style="margin:10px 0 4px"><b>中3 KK（高校継続）狙い</b></div><table><thead><tr><th>印</th><th>生徒</th><th>学校</th></tr></thead><tbody>'+
-       (kk.map(s=>'<tr><td><input type="checkbox" class="prkk" data-sid="'+s.id+'"'+(PRIO.kk[s.id]?' checked':'')+'></td><td>'+esc(s.name)+'</td><td>'+esc(s.school)+'</td></tr>').join('')||'<tr><td colspan="3" class="muted">中3はいません</td></tr>')+
-       '</tbody></table></div>';
+
   }
   document.getElementById('modal').innerHTML=
     '<div class="modalbox" style="width:min(760px,96vw)"><div class="modalhd"><b>自動コマ組（'+(MODE==='kou'?'講習':'通常')+'）</b><button class="mclose" onclick="closeModal()">×</button></div>'+h+
