@@ -4290,6 +4290,7 @@ const PEN={tray:1000,cap:1e6,adj:400,forbid:400,female:200,day7:300,shift:1500,k
   weak:40,gap:40,newbie:15,tantou:20,single:60,hole:45,
   girlMale:25,      // 女子はなるべく女性の先生（女性希望の子は別に重い）
   koukouShort:6,    // 高校生はなるべく在籍の長い先生：6学期に足りない1学期ごとに
+  ck6Color:40, ck6Short:4,   // 小6（中学継続＝CK狙い）はなるべく強い先生：カラーの上から＋在籍の長い先生（軽め・2026-12-22）
 trialNG:300,trialVet:120,trialSoft:60,trayPrio:600,staff4:1500,grpTray:2000,grpNoColor:80,
   /* スタッフに持たせたい順：中2キーパーソン → 中1キーパーソン → 中3 KK狙い。スタッフ以外はカラーの上から */
   prioBase:{kp2:180,kp1:150,kk:120}, prioColorRate:{yellow:0.25,blue:0.4,green:0.55,white:0.8}};
@@ -4373,6 +4374,8 @@ function prioAuto(){
     if(femNG(k.sid,tid))p+=PEN.female;
     else if(s.gender==='女'&&teacherById[tid].gender==='男')p+=PEN.girlMale;
     if(gradeCat(s.grade)==='高'){ const tm=teacherById[tid].terms; p+=PEN.koukouShort*Math.max(0,6-(isNaN(tm)?0:tm)); }
+    if(nG(s.grade)==='小6'){ const tm=teacherById[tid].terms, c=STAFF.has(tid)?'staff':tColorOf(tid), r=c==='staff'?0:(PEN.prioColorRate[c]!==undefined&&c!=='white'?PEN.prioColorRate[c]:1);
+      p+=Math.round(PEN.ck6Color*r)+PEN.ck6Short*Math.max(0,6-(isNaN(tm)?0:tm)); }
     if(NEWBIE.has(tid)&&!isNewbieFriendly(k.subject,s.grade))p+=PEN.newbie;
     if(isNewbieLike(tid)&&low40(k))p+=PEN.forbid;   // 直近40点未満の科目は経験の浅い先生に持たせない
     const nt=normTid(normalTeacher[k.sid+'|'+normSub(k.subject)]); if(nt&&nt!==tid)p+=PEN.contNormal;
@@ -4612,6 +4615,7 @@ function openPrio(log){
        '<br>なるべく：同じ科目は同じ先生（通常の先生だとなおよい）／先生の科目兼任をしない／苦手(△)・学年差・新人の科目を避ける／スタッフは自分が担任の子'+
        '<br>体験生：スタッフかカラー（ホワイト以外）か下で印を付けた先生。小学生の女の子は女性のベテラン（在籍2学期以上）もよい。どれもいなければ男性より女性のベテラン。担当は1人にそろえる'+
        (MODE==='kou'?'<br>スタッフ（講習）：シフトの○ではなく、下の早番（1〜5限）・遅番（3〜8限）の中で、集団も入れて1日4コマまで。なるべく連続させる':'')+
+       '<br>小6（中学継続狙い）：なるべく強い先生（スタッフ→イエロー→ブルー→グリーン、在籍の長い先生）'+
        '<br>スタッフに持たせる順：体験生。スタッフの次はカラーの上（イエロー→ブルー→グリーン）から。</div>';
     const cand=(gr)=>Object.values(students).filter(s=>nG(s.grade)===gr&&komas.some(k=>k.sid===s.id&&isEngMath(k))&&!isPika(s.id))
       .map(s=>({s,g:latestEngMath(s.id)})).filter(x=>prioShowAll||PRIO.kp[x.s.id]||(x.g&&(near60(x.g.eigo)||near60(x.g.sugaku))))
