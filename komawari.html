@@ -2133,7 +2133,9 @@ function computeCompat(){
 }
 /* ---- 前の学期に成績が上がった「生徒×科目×先生」（2026-12-22） ----
    成績が上がった子はその先生を信頼してくれていそうなので、講習も新学期もなるべく同じ先生にする。
-   ・先生：成績ツールの「学期ごとの担当」のいちばん新しい学期（なければ今の担当）
+   ・先生：成績ツールの「学期ごとの担当」のうち、いちばん新しいテストを受けた学期のもの（④なら2学期）。
+     3学期の名簿を取り込んでも2学期の担当は残っているので、2学期のテストは2学期の先生に結びつく（2026-12-22）。
+     その学期の担当が無いときだけ今の担当を使う
    ・上がった点：いちばん新しいテストと、その前の（回のちがう）テストの差。上がっているほど強く結びつける
    ・その学期のアンケートで q1〜q4 が「満足」、q5 が「満足」か「大満足」なら、さらに強く
    返す値：{map:{'生徒番号|科目':{tid,d,sv}}, term, nUp, nSv} */
@@ -2143,9 +2145,10 @@ function buildTrust(){
   const gs=LINK.grade&&LINK.grade.students; if(!gs)return res;
   const rb=lsJSON('gradeTracker_rosterByTerm_v1',null);
   const tnum=t=>{ const m=String(t).match(/(\d{4})年度(\d)学期/); return m?(+m[1])*10+(+m[2]):0; };
-  let tan=null;
-  if(rb&&rb.tantou){ const ts=Object.keys(rb.tantou).sort((a,b)=>tnum(a)-tnum(b)); if(ts.length){res.term=ts[ts.length-1]; tan=rb.tantou[res.term];} }
-  if(!tan)tan=LINK.grade.tantou||{};
+  const byTerm=(rb&&rb.tantou)||{};
+  const termOf=(y,k)=>{ try{ return JUKU_TERM.termOfKai(+y,+k)||''; }catch(e){ return ''; } };
+  const tanOf=term=>{ const m=term&&byTerm[term]; return (m&&Object.keys(m).length)?m:(LINK.grade.tantou||{}); };
+  const terms={};
   const tByName={}; teachers.forEach(t=>{ const full=t.name,noSp=full.replace(/[\s　]/g,''),sur=full.split(/[\s　]/)[0];
     [full,noSp,sur].forEach(k=>{ if(k&&!(k in tByName))tByName[k]=t.id; }); });
   const last3=t=>String(t||'').replace(/\D/g,'').slice(-3);
@@ -2153,12 +2156,11 @@ function buildTrust(){
   const sv={};
   if(LINK.survey){
     LINK.survey.records.forEach(r=>{
-      if(res.term&&r.term&&r.term!==res.term)return;
       const sid=sidFromName(LINK.survey.aliases[r.studentName]||r.studentName);
       const tid=byCode[last3(r.teacherCode)]; const sub=core5(r.subject||'');
       if(!sid||!tid||!sub)return;
       const hi=['q1','q2','q3','q4'].every(q=>r[q]==='満足')&&(r.q5==='満足'||r.q5==='大満足');
-      if(hi)sv[sid+'|'+tid+'|'+sub]=1;
+      if(hi)sv[(r.term||'')+'|'+sid+'|'+tid+'|'+sub]=1;
     });
   }
   const S2K={'国語':'kokugo','数学':'sugaku','英語':'eigo','理科':'rika','社会':'shakai'};
@@ -2167,17 +2169,18 @@ function buildTrust(){
     const sc=st.scores||{};
     const keys=Object.keys(sc).sort((a,b)=>(sc[b].year-sc[a].year)||(sc[b].kai-sc[a].kai));
     if(keys.length<2)return;
-    const tt=tan[no]||{};
     Object.entries(S2K).forEach(([jp,f])=>{
       const ks=keys.filter(k=>typeof sc[k][f]==='number'); if(ks.length<2)return;
       const cur=sc[ks[0]]; const prevK=ks.slice(1).find(k=>sc[k].label!==cur.label)||ks[1];
       const d=cur[f]-sc[prevK][f]; if(!(d>0))return;
+      const term=termOf(cur.year,cur.kai); const tt=tanOf(term)[no]||{};
       const tname=tt[jp]; if(!tname)return;
       const tid=tByName[String(tname).replace(/[\s　]/g,'')]||tByName[tname]; if(!tid)return;
-      const hi=!!sv[no+'|'+tid+'|'+jp];
+      const hi=!!sv[term+'|'+no+'|'+tid+'|'+jp]; if(term)terms[term]=(terms[term]||0)+1;
       res.map[no+'|'+jp]={tid,d,sv:hi}; res.nUp++; if(hi)res.nSv++;
     });
   });
+  res.term=Object.keys(terms).sort((a,b)=>terms[b]-terms[a]).join('・');
   return res;
 }
 function compatOf(sid,tid){
