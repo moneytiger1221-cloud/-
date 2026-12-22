@@ -14105,7 +14105,31 @@ var JUKU_SYNC = (function(){
         sorted.slice(1).forEach((r) => invalid.add(r.id));
         list.push({ kind: "dupe", studentName, referralName, records: sorted });
       });
-      return { invalid, groups: list };
+      /* 打ち間違いで被りを見落とさないよう、同じ在塾生から別の先生が聞いた「1文字だけ違う名前」を候補に出す（2026-12-22）
+         例：ある生徒→「みほん はなか」（杉山先生）と「みほん はなこ」（村田先生）。自動では被りにしない（別人のこともあるため） */
+      const nz = (x) => String(x || "").normalize("NFKC").replace(/[\s\u3000]/g, "");
+      const near1 = (a, b) => {
+        if (a === b || Math.abs(a.length - b.length) > 1) return false;
+        if (a.length === b.length) { let d = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++; return d === 1; }
+        const [x, y] = a.length < b.length ? [a, b] : [b, a];
+        for (let i = 0; i < y.length; i++) if (y.slice(0, i) + y.slice(i + 1) === x) return true;
+        return false;
+      };
+      const byStu = {};
+      scoped.forEach((r) => { (byStu[nz(r.studentName)] = byStu[nz(r.studentName)] || []).push(r); });
+      const similar = [];
+      Object.values(byStu).forEach((rs) => {
+        for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+          const a = rs[i], b = rs[j], na = nz(a.referralName), nb = nz(b.referralName);
+          if (na.length < 4 || nb.length < 4 || /[\u3007\u25CB\uFF1F?]/.test(na + nb)) continue;
+          if (!a.teacherId || !b.teacherId || a.teacherId === b.teacherId) continue;
+          if (!datesOf(a).some(inPeriod) && !datesOf(b).some(inPeriod)) continue;
+          if (!near1(na, nb)) continue;
+          const [first, later] = (firstInScope(a) || a.date) <= (firstInScope(b) || b.date) ? [a, b] : [b, a];
+          similar.push({ first, later });
+        }
+      });
+      return { invalid, groups: list, similar };
     }, [records, filterTerm, periodStart, periodEnd]);
     const invalidDupeIds = dupeAnalysis.invalid;
     const teamPoints = (0, import_react.useMemo)(() => {
@@ -15250,6 +15274,27 @@ ${mPts}pt${mGoal}
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("br", {}),
               `集計期間（${periodStart.slice(5).split("-").map(Number).join("/")}〜）より前に「${scopeStart.slice(5).split("-").map(Number).join("/")}〜」で誰かが聞いていた名前は、期間内に別の先生が聞いてもどちらのチームにもノーカンです。`
             ] })
+          ] }),
+          (dupeAnalysis.similar || []).length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { background: "#1c1917", border: "1px solid #a16207", borderRadius: 12, padding: 12, marginBottom: 12 }, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 12, fontWeight: 700, color: "#fbbf24", marginBottom: 4 }, children: "\u6253\u3061\u9593\u9055\u3044\u304B\u3082\uFF1F\uFF08\u540C\u3058\u5728\u587E\u751F\u304B\u3089\u30011\u6587\u5B57\u3060\u3051\u9055\u3046\u540D\u524D\u3092\u5225\u306E\u5148\u751F\u304C\u805E\u3044\u3066\u3044\u307E\u3059\uFF09" }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 10.5, color: "#a8a29e", marginBottom: 8 }, children: "同じ人なら、正しい方の名前の「〜にそろえる」を押してください。両方の記録がその名前になって、下の被りに出ます。\u5225\u4EBA\u306A\u3089\u305D\u306E\u307E\u307E\u3067\u5927\u4E08\u592B\u3067\u3059\u3002" }),
+            dupeAnalysis.similar.map((x, i) => {
+              const tf = teachers.find((t2) => t2.id === x.first.teacherId), tl = teachers.find((t2) => t2.id === x.later.teacherId);
+              return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 8, padding: "6px 0", borderTop: i ? "1px solid #292524" : "none", flexWrap: "wrap" }, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { flex: 1, minWidth: 0, fontSize: 12, color: "#e7e5e4" }, children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { color: "#60a5fa" }, children: x.first.studentName }),
+                  " \u2192 ",
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: x.first.referralName }),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontSize: 10, color: "#a8a29e" }, children: "\uFF08" + (tf?.name || "") + " " + (firstInScope(x.first) || x.first.date) + "\uFF09" }),
+                  " \u3068 ",
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: x.later.referralName }),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontSize: 10, color: "#a8a29e" }, children: "\uFF08" + (tl?.name || "") + " " + (firstInScope(x.later) || x.later.date) + "\uFF09" })
+                ] }),
+                /* どちらの書き方が正しいか分からないので、正しい方を選んで押してもらう */
+                [x.first, x.later].map((src) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { key: src.id, onClick: () => setRecords((rs) => rs.map((r) => (r.id === x.first.id || r.id === x.later.id) ? { ...r, referralName: src.referralName } : r)),
+                  style: { background: "#422006", color: "#fbbf24", border: "1px solid #a16207", borderRadius: 6, padding: "4px 8px", fontSize: 11, cursor: "pointer", flexShrink: 0 }, children: "\u300C" + src.referralName + "\u300D\u306B\u305D\u308D\u3048\u308B" }))
+              ] }, i);
+            })
           ] }),
           duplicateGroups.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { textAlign: "center", color: "#334155", fontSize: 13, padding: "40px 0" }, children: "\u88AB\u308A\u306F\u3042\u308A\u307E\u305B\u3093 \u{1F389}" }) : duplicateGroups.map((g, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { background: "#0f172a", borderRadius: 12, padding: 14, marginBottom: 12, border: "1px solid #1e293b" }, children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 2 }, children: [
