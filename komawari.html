@@ -2131,6 +2131,55 @@ function computeCompat(){
   }
   compatList.sort((a,b)=>(a.level===b.level?0:a.level==='bad'?-1:1));
 }
+/* ---- 前の学期に成績が上がった「生徒×科目×先生」（2026-12-22） ----
+   成績が上がった子はその先生を信頼してくれていそうなので、講習も新学期もなるべく同じ先生にする。
+   ・先生：成績ツールの「学期ごとの担当」のいちばん新しい学期（なければ今の担当）
+   ・上がった点：いちばん新しいテストと、その前の（回のちがう）テストの差。上がっているほど強く結びつける
+   ・その学期のアンケートで q1〜q4 が「満足」、q5 が「満足」か「大満足」なら、さらに強く
+   返す値：{map:{'生徒番号|科目':{tid,d,sv}}, term, nUp, nSv} */
+function buildTrust(){
+  const res={map:{},term:'',nUp:0,nSv:0};
+  if(!LINK.loaded)loadLinkData();
+  const gs=LINK.grade&&LINK.grade.students; if(!gs)return res;
+  const rb=lsJSON('gradeTracker_rosterByTerm_v1',null);
+  const tnum=t=>{ const m=String(t).match(/(\d{4})年度(\d)学期/); return m?(+m[1])*10+(+m[2]):0; };
+  let tan=null;
+  if(rb&&rb.tantou){ const ts=Object.keys(rb.tantou).sort((a,b)=>tnum(a)-tnum(b)); if(ts.length){res.term=ts[ts.length-1]; tan=rb.tantou[res.term];} }
+  if(!tan)tan=LINK.grade.tantou||{};
+  const tByName={}; teachers.forEach(t=>{ const full=t.name,noSp=full.replace(/[\s　]/g,''),sur=full.split(/[\s　]/)[0];
+    [full,noSp,sur].forEach(k=>{ if(k&&!(k in tByName))tByName[k]=t.id; }); });
+  const last3=t=>String(t||'').replace(/\D/g,'').slice(-3);
+  const byCode={}; teachers.forEach(t=>byCode[last3(t.id)]=t.id);
+  const sv={};
+  if(LINK.survey){
+    LINK.survey.records.forEach(r=>{
+      if(res.term&&r.term&&r.term!==res.term)return;
+      const sid=sidFromName(LINK.survey.aliases[r.studentName]||r.studentName);
+      const tid=byCode[last3(r.teacherCode)]; const sub=core5(r.subject||'');
+      if(!sid||!tid||!sub)return;
+      const hi=['q1','q2','q3','q4'].every(q=>r[q]==='満足')&&(r.q5==='満足'||r.q5==='大満足');
+      if(hi)sv[sid+'|'+tid+'|'+sub]=1;
+    });
+  }
+  const S2K={'国語':'kokugo','数学':'sugaku','英語':'eigo','理科':'rika','社会':'shakai'};
+  Object.entries(gs).forEach(([no,st])=>{
+    if(!students[no])return;
+    const sc=st.scores||{};
+    const keys=Object.keys(sc).sort((a,b)=>(sc[b].year-sc[a].year)||(sc[b].kai-sc[a].kai));
+    if(keys.length<2)return;
+    const tt=tan[no]||{};
+    Object.entries(S2K).forEach(([jp,f])=>{
+      const ks=keys.filter(k=>typeof sc[k][f]==='number'); if(ks.length<2)return;
+      const cur=sc[ks[0]]; const prevK=ks.slice(1).find(k=>sc[k].label!==cur.label)||ks[1];
+      const d=cur[f]-sc[prevK][f]; if(!(d>0))return;
+      const tname=tt[jp]; if(!tname)return;
+      const tid=tByName[String(tname).replace(/[\s　]/g,'')]||tByName[tname]; if(!tid)return;
+      const hi=!!sv[no+'|'+tid+'|'+jp];
+      res.map[no+'|'+jp]={tid,d,sv:hi}; res.nUp++; if(hi)res.nSv++;
+    });
+  });
+  return res;
+}
 function compatOf(sid,tid){
   const c=compat[sid+'|'+tid]; if(!c)return null;
   if(c.bad>c.good)return 'bad';
@@ -4285,12 +4334,15 @@ let prioUndo=null;
    ・なるべく（軽い）：科目継続（同じ科目は同じ先生、通常の先生だとなおよい）、先生の科目兼任、苦手(△)、学年差、新人の科目
    ・優先：体験生→スタッフかカラー（小学生の女の子は女性のベテラン）、キーパーソン・KK狙い→スタッフ、次にカラーの上から
    ・もともと先生が付いているコマは、点数が下がるときだけ動かす（むやみに動かさない） */
-const PEN={tray:1000,cap:1e6,adj:400,forbid:400,female:200,day7:300,shift:1500,keep:3,
+const PEN={tray:1000,cap:1e6,adj:400,forbid:400,female:500,   // 女性希望 200→500（2026-12-22）
+  day7:300,shift:1500,keep:3,
   cont:300,contNormal:12,dup:300,   // 2026-12-22 手直し版と比べて、1/2・2/2の先生をそろえる重みを上げた（60→300）
-  weak:40,gap:40,newbie:15,tantou:20,single:60,hole:45,
+  weak:150,gap:40,newbie:15,tantou:20,single:60,hole:45,
   girlMale:25,      // 女子はなるべく女性の先生（女性希望の子は別に重い）
   koukouShort:6,    // 高校生はなるべく在籍の長い先生：6学期に足りない1学期ごとに
-  ck6Color:40, ck6Short:4,   // 小6（中学継続＝CK狙い）はなるべく強い先生：カラーの上から＋在籍の長い先生（軽め・2026-12-22）
+  ck6Color:40, ck6Short:4,
+  trustPt:5, trustMax:30, trustSurvey:80,   // 前の学期に成績が上がった先生：1点につき5（30点まで）、アンケートも高ければ＋80（2026-12-22）
+    // 小6（中学継続＝CK狙い）はなるべく強い先生：カラーの上から＋在籍の長い先生（軽め・2026-12-22）
 trialNG:300,trialVet:120,trialSoft:60,trayPrio:600,staff4:1500,grpTray:2000,grpNoColor:80,
   /* スタッフに持たせたい順：中2キーパーソン → 中1キーパーソン → 中3 KK狙い。スタッフ以外はカラーの上から */
   prioBase:{kp2:180,kp1:150,kk:120}, prioColorRate:{yellow:0.25,blue:0.4,green:0.55,white:0.8}};
@@ -4305,6 +4357,7 @@ function prioAuto(){
     /* 中3 KK狙いの印も使わない（2026-12-22） */
     return ''; };
   const prio={}; Object.keys(students).forEach(sid=>prio[sid]=prioOf(sid));
+  const TRUST=buildTrust().map;
   /* 直近のテストが40点未満の科目（新人には持たせない） */
   let gsAll=null; try{gsAll=JSON.parse(LS.get('gradeTracker_v1')||'null');}catch(e){}
   const FLD={'英語':'eigo','数学':'sugaku','国語':'kokugo','理科':'rika','社会':'shakai'};
@@ -4379,6 +4432,8 @@ function prioAuto(){
     if(NEWBIE.has(tid)&&!isNewbieFriendly(k.subject,s.grade))p+=PEN.newbie;
     if(isNewbieLike(tid)&&low40(k))p+=PEN.forbid;   // 直近40点未満の科目は経験の浅い先生に持たせない
     const nt=normTid(normalTeacher[k.sid+'|'+normSub(k.subject)]); if(nt&&nt!==tid)p+=PEN.contNormal;
+    const tr=TRUST[k.sid+'|'+core5(k.subject)];   // 成績が上がった先生がその限にいるなら、その先生に
+    if(tr&&tr.tid!==tid&&shiftOK(tr.tid,k))p+=PEN.trustPt*Math.min(tr.d,PEN.trustMax)+(tr.sv?PEN.trustSurvey:0);
     const pr=prio[k.sid];
     if(pr==='trial'){
       const girl=gradeCat(s.grade)==='小'&&s.gender==='女';
@@ -4615,6 +4670,7 @@ function openPrio(log){
        '<br>なるべく：同じ科目は同じ先生（通常の先生だとなおよい）／先生の科目兼任をしない／苦手(△)・学年差・新人の科目を避ける／スタッフは自分が担任の子'+
        '<br>体験生：スタッフかカラー（ホワイト以外）か下で印を付けた先生。小学生の女の子は女性のベテラン（在籍2学期以上）もよい。どれもいなければ男性より女性のベテラン。担当は1人にそろえる'+
        (MODE==='kou'?'<br>スタッフ（講習）：シフトの○ではなく、下の早番（1〜5限）・遅番（3〜8限）の中で、集団も入れて1日4コマまで。なるべく連続させる':'')+
+       (()=>{ const t=buildTrust(); return '<br>前の学期に成績が上がった子：なるべくその先生（上がった点が大きいほど強く、アンケートも高ければさらに）。'+(t.term?esc(t.term)+'：':'')+'<b>'+t.nUp+'件</b>（うちアンケートも高い '+t.nSv+'件）'; })()+
        '<br>小6（中学継続狙い）：なるべく強い先生（スタッフ→イエロー→ブルー→グリーン、在籍の長い先生）'+
        '<br>スタッフに持たせる順：体験生。スタッフの次はカラーの上（イエロー→ブルー→グリーン）から。</div>';
     const cand=(gr)=>Object.values(students).filter(s=>nG(s.grade)===gr&&komas.some(k=>k.sid===s.id&&isEngMath(k))&&!isPika(s.id))
