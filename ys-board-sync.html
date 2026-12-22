@@ -15281,8 +15281,9 @@ ${mPts}pt${mGoal}
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { fontSize: 10.5, color: "#a8a29e", marginBottom: 8 }, children: "同じ人なら、正しい方の名前の「〜にそろえる」を押してください。両方の記録がその名前になって、下の被りに出ます。\u5225\u4EBA\u306A\u3089\u305D\u306E\u307E\u307E\u3067\u5927\u4E08\u592B\u3067\u3059\u3002" }),
             dupeAnalysis.similar.map((x, i) => {
               const tf = teachers.find((t2) => t2.id === x.first.teacherId), tl = teachers.find((t2) => t2.id === x.later.teacherId);
-              return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 8, padding: "6px 0", borderTop: i ? "1px solid #292524" : "none", flexWrap: "wrap" }, children: [
-                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { flex: 1, minWidth: 0, fontSize: 12, color: "#e7e5e4" }, children: [
+              /* 名前の行と、ボタンの行を分ける（横に並べると名前が1文字ずつ縦に折り返して読みにくかった） */
+              return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { padding: "8px 0", borderTop: i ? "1px solid #292524" : "none" }, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { fontSize: 12, color: "#e7e5e4", lineHeight: 1.6, marginBottom: 6 }, children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { color: "#60a5fa" }, children: x.first.studentName }),
                   " \u2192 ",
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: x.first.referralName }),
@@ -15292,8 +15293,8 @@ ${mPts}pt${mGoal}
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontSize: 10, color: "#a8a29e" }, children: "\uFF08" + (tl?.name || "") + " " + (firstInScope(x.later) || x.later.date) + "\uFF09" })
                 ] }),
                 /* どちらの書き方が正しいか分からないので、正しい方を選んで押してもらう */
-                [x.first, x.later].map((src) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { key: src.id, onClick: () => setRecords((rs) => rs.map((r) => (r.id === x.first.id || r.id === x.later.id) ? { ...r, referralName: src.referralName } : r)),
-                  style: { background: "#422006", color: "#fbbf24", border: "1px solid #a16207", borderRadius: 6, padding: "4px 8px", fontSize: 11, cursor: "pointer", flexShrink: 0 }, children: "\u300C" + src.referralName + "\u300D\u306B\u305D\u308D\u3048\u308B" }))
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { display: "flex", gap: 6, flexWrap: "wrap" }, children: [x.first, x.later].map((src) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { key: src.id, onClick: () => setRecords((rs) => rs.map((r) => (r.id === x.first.id || r.id === x.later.id) ? { ...r, referralName: src.referralName } : r)),
+                  style: { background: "#422006", color: "#fbbf24", border: "1px solid #a16207", borderRadius: 6, padding: "3px 8px", fontSize: 10.5, cursor: "pointer" }, children: "\u300C" + src.referralName + "\u300D\u306B\u305D\u308D\u3048\u308B" })) })
               ] }, i);
             })
           ] }),
