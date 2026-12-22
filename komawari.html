@@ -4507,6 +4507,32 @@ function prioAuto(){
       if(old){ const d=delta(k,null,null); if(d<best){best=d;bestT=null;bestSwap=null;} }
       if(bestT!==old){ k.teacherId=bestT; if(bestSwap)bestSwap.teacherId=old; improved=true; }
     }
+    /* 科目継続をそろえる2コマ同時の動き（2026-12-22）：同じ生徒・同じ科目で先生がちがう2コマを、
+       両方とも同じ先生 T に寄せる（それぞれ空いた席へ、または T のコマと入れ替え）。
+       1コマずつだと途中で点数が上がるので見つからなかった動き */
+    { const bySS2={}; komas.forEach(k=>{ if(!k.teacherId)return; const ss=k.sid+'|'+normSub(k.subject); (bySS2[ss]=bySS2[ss]||[]).push(k); });
+      Object.values(bySS2).forEach(arr=>{
+        if(arr.length<2||new Set(arr.map(k=>k.teacherId)).size<2)return;
+        const cands=[...new Set(arr.map(k=>k.teacherId))].concat(tids.filter(t=>arr.every(k=>shiftOK(t,k))));
+        let bestD=0, bestPlan=null;
+        [...new Set(cands)].forEach(T=>{
+          if(!arr.every(k=>k.teacherId===T||shiftOK(T,k)))return;
+          /* 1コマずつ、いちばん良い置き方（空き席 or 入れ替え）を順に当てていく */
+          const done=[]; let sum=0, ok=true;
+          for(const k of arr){
+            if(k.teacherId===T)continue;
+            let bd=Infinity, bo=undefined;
+            const d0=delta(k,T,null); if(d0<bd){bd=d0;bo=null;}
+            for(const o of bySlot[k.period+'|'+k.limitNo]){ if(o===k||o.teacherId!==T||(o.half||0)!==(k.half||0))continue; const d=delta(k,T,o); if(d<bd){bd=d;bo=o;} }
+            if(bo===undefined||bd>=PEN.tray){ok=false;break;}
+            const old=k.teacherId; k.teacherId=T; if(bo)bo.teacherId=old; done.push([k,old,bo]); sum+=bd;
+          }
+          if(ok&&sum<bestD){ bestD=sum; bestPlan=done.map(x=>[x[0],x[0].teacherId,x[2],x[2]?x[2].teacherId:null]); }
+          for(let i=done.length-1;i>=0;i--){ const [k,old,bo]=done[i]; if(bo)bo.teacherId=k.teacherId; k.teacherId=old; }
+        });
+        if(bestPlan){ bestPlan.forEach(([k,T,bo,boT])=>{ const old=k.teacherId; k.teacherId=T; if(bo)bo.teacherId=old; }); improved=true; }
+      });
+    }
     /* 集団の先生の入れ替え：集団を別の先生 t に持たせ、t がその限に持っていた個別を元の集団の先生へ回す。
        最初に決めた集団の先生のままだと席が足りなくなることがある（手直し版では、集団はカラーの先生に任せて
        スタッフが個別に入っていた）ので、点数が下がるなら入れ替える（2026-12-22） */
