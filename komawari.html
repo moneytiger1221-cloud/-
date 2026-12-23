@@ -3962,7 +3962,7 @@ function boothCost(order,slots,infos,ctx){
       if(want.length)cost+=ix<0?300:ix*5;
     }
     const prev=ctx.prev[tid];                               // 続けて授業がある先生は同じブースのまま
-    if(prev&&prev!==s.label)cost+=12;
+    if(prev&&prev!==s.label)cost+=4;   // 弱め（2026-12-23 カネコさん：12→4）。ほかのルールで同じ点なら同じブースを選ぶくらい
   });
   // 上のカラーの先生が1ブースから外れているのに、下のカラー（またはカラーなし）の先生が1ブースにいる
   order.forEach((x,i)=>{ const X=infos[x]; if(X.staff||X.rank<2||slots[i].r===1)return;
