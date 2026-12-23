@@ -3817,7 +3817,9 @@ document.getElementById('search').addEventListener('input',e=>{
 /* ============ ブース割（先生の座席を自動で決める） ============
    ルール（校舎で決めているもの）
    ・ブースは列(A,B,C…)×行(1〜5)。1が入口側で、1の前に2、その前に3…と並ぶ。1ブースから詰めて座る
-   ・社員は必ず1ブース（電話番）。カラーが上の先生（運営に協力している先生）ほど1ブースへ
+   ・社員は必ず1ブース（電話番）。社員ごとに座りたい席を決められる（金子先生はA1、朝日先生はA1かB1）
+   ・カラーが上の先生（運営に協力している先生）ほど1ブースへ。下のカラーの先生が1ブースにいて、上のカラーの先生が
+     1ブースから外れることはしない（続けて同じブースより優先）（2026-12-23）
      カラー：レッド(社員) > イエロー > ブルー > グリーン > ホワイト
    ・新人は2ブース（1ブースの社員・カラーの目の前なので助けやすい）
      新人がいない席には、期が浅い先生・授業に課題がある先生・育てたいホワイトを
@@ -3837,6 +3839,8 @@ function boothLoad(){
   let b={};try{b=JSON.parse(LS.get(LSBOOTH)||'{}')||{};}catch(e){}
   b.cfg=Object.assign({cols:'ABC',rows:5},b.cfg||{});
   b.colors=b.colors||{}; b.concern=b.concern||{}; b.assign=b.assign||{};
+  /* 社員の座りたい席 {先生番号:'A1,B1'}（前から順に希望）。まだ決めていなければカネコさんの希望を入れておく（2026-12-23） */
+  if(!b.seat)b.seat={'9017003':'A1','9017004':'A1,B1'};
   delete b.pairs;   // 仲の良い生徒の登録はやめた（運用が現実的でないため）
   return b;
 }
@@ -3953,9 +3957,16 @@ function boothCost(order,slots,infos,ctx){
     if(I.mentor&&pos[I.mentor]){                            // メンターと同じ列の前後
       const m=pos[I.mentor]; if(!(m.c===s.c&&Math.abs(m.r-s.r)===1))cost+=40;
     }
+    if(I.staff&&BOOTH.seat&&BOOTH.seat[tid]){              // 社員の座りたい席（前の希望ほどよい）
+      const want=String(BOOTH.seat[tid]).toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean), ix=want.indexOf(s.label);
+      if(want.length)cost+=ix<0?300:ix*5;
+    }
     const prev=ctx.prev[tid];                               // 続けて授業がある先生は同じブースのまま
     if(prev&&prev!==s.label)cost+=12;
   });
+  // 上のカラーの先生が1ブースから外れているのに、下のカラー（またはカラーなし）の先生が1ブースにいる
+  order.forEach((x,i)=>{ const X=infos[x]; if(X.staff||X.rank<2||slots[i].r===1)return;
+    order.forEach((y,j)=>{ const Y=infos[y]; if(!Y.staff&&slots[j].r===1&&Y.rank<X.rank)cost+=150; }); });
   // 兄弟・仲の良い生徒が同じ列の前後
   ctx.adjPairs=0;
   order.forEach((tid,i)=>{const s=slots[i], back=at[s.c+'-'+(s.r+1)]; if(!back)return;
@@ -4150,7 +4161,7 @@ function boothTeacherSettingsHTML(){
     '<div style="margin:6px 0 10px;line-height:2.2">1期目（新人）：'+thrSel('bFirst',BOOTH.first||'')+'　2期目（期が浅い）：'+thrSel('bSecond',BOOTH.second||'')+'</div>';
   h+='<table class="btlist"><thead><tr><th>先生</th><th>在籍</th><th>カラー</th><th>授業に課題（主観）</th><th>自動で分かること</th></tr></thead><tbody>';
   list.forEach(t=>{const I=boothInfo(t.id,boothDay);
-    const sel=I.staff?'<span class="muted">レッド（社員）</span>':
+    const sel=I.staff?'<span class="muted">レッド（社員）</span><br><label style="font-size:12px;white-space:nowrap">座りたい席 <input data-bseat="'+t.id+'" value="'+esc((BOOTH.seat||{})[t.id]||'')+'" size="6" placeholder="例 A1,B1"></label>':
       '<select data-bcol="'+t.id+'"><option value="">なし</option>'+BOOTH_COLORS.filter(c=>c[0]!=='red'||BOOTH.colors[t.id]==='red')
         .map(c=>'<option value="'+c[0]+'"'+(BOOTH.colors[t.id]===c[0]?' selected':'')+'>'+c[1]+'</option>').join('')+'</select>';
     const auto=I.auto.join('・');
@@ -4217,6 +4228,9 @@ function openBoothModal(){
     if(s.value)BOOTH.colors[s.dataset.bcol]=s.value; else delete BOOTH.colors[s.dataset.bcol]; boothSave();});
   md.querySelectorAll('[data-bcon]').forEach(c=>c.onchange=()=>{
     if(c.checked)BOOTH.concern[c.dataset.bcon]=1; else delete BOOTH.concern[c.dataset.bcon]; boothSave();});
+  md.querySelectorAll('[data-bseat]').forEach(c=>c.onchange=()=>{
+    BOOTH.seat=BOOTH.seat||{}; const v=c.value.normalize('NFKC').toUpperCase().replace(/[^A-Z0-9,]/g,'');
+    if(v)BOOTH.seat[c.dataset.bseat]=v; else BOOTH.seat[c.dataset.bseat]=''; c.value=v; boothSave();});
   ['bFirst','bSecond'].forEach(id=>{const el=document.getElementById(id);if(el)el.onchange=()=>{
     BOOTH[id==='bFirst'?'first':'second']=el.value||'';boothSave();openBoothModal();};});
   md.querySelectorAll('[data-bmt]').forEach(sel=>sel.onchange=()=>{
