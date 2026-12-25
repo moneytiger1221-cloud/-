@@ -3823,6 +3823,8 @@ document.getElementById('search').addEventListener('input',e=>{
      カラー：レッド(社員) > イエロー > ブルー > グリーン > ホワイト
    ・新人は2ブース（1ブースの社員・カラーの目の前なので助けやすい）
      新人がいない席には、期が浅い先生・授業に課題がある先生・育てたいホワイトを
+   ・育成中の先生（新人・期が浅い・課題あり・ホワイト）は1ブースにしない。育成中どうしで見る形になるため。
+     1ブースに社員・カラーが足りないときは、在籍の長い先生から入れる（例：A1佐藤先生→A2小笠原先生）（2026-12-25）
    ・1ブースからあふれたカラーは3・4ブース。新人が多いときは新人を3、カラーを4にして挟む
    ・メンターとメンティー（1期目の新人）は同じ列の前後
    ・同じ日に続けて授業がある先生は、なるべく同じブースのまま（ただし上のルールが優先）
@@ -3888,9 +3890,14 @@ const bNum=x=>parseInt(String(x||'').replace(/\D/g,''),10)||0;
 function boothStage(tid){
   if(BOOTH.first&&bNum(tid)>=bNum(BOOTH.first))return 1;
   if(NEWBIE.has(tid))return 1;
-  if(BOOTH.second&&bNum(tid)>=bNum(BOOTH.second))return 2;
+  if(BOOTH.second)return bNum(tid)>=bNum(BOOTH.second)?2:0;
+  /* 2期目の境目を決めていないときは、先生名簿の在籍学期で見る（在籍1学期以下＝期が浅い）。社員とカラーの先生は除く。
+     境目が空のままだと誰も育成中にならず、育成中の先生が1ブースに座っていた（2026-12-25） */
+  if(isNewbieLike(tid)&&(COLOR_RANK[BOOTH.colors[tid]]||0)<2)return 2;
   return 0;
 }
+/* 育成中の先生か（社員・イエロー〜グリーンは見る側なので除く） */
+const boothTrainee=I=>!I.staff&&I.rank<2&&(I.newbie||I.train);
 /* 先生の属性（その曜日・期ごと） */
 function boothInfo(tid,period){
   const t=teacherById[tid]||{}, staff=STAFF.has(tid);
@@ -3934,13 +3941,15 @@ function boothLimitLabel(period,l){
 /* ---- 点数（小さいほど良い） ---- */
 function boothRowCost(I,r){
   if(I.staff)return r===1?0:1000;                          // 社員は必ず1ブース
+  if(r===1&&boothTrainee(I))return 250;                    // 育成中の先生は1ブースにしない（後ろの先生を見る席なので）
   if(I.newbie)return ({1:80,2:0,3:12,4:45})[r]!==undefined?({1:80,2:0,3:12,4:45})[r]:60;
   if(I.rank>=2){                                           // イエロー・ブルー・グリーン
     if(r===1)return 0;
     return I.rank*10+(r===2?15:0)+Math.max(0,r-4)*10;      // 上のカラーほど1ブースから外すと痛い。2は新人・育成用に空けたい
   }
-  if(I.train)return r===2?0:r===1?20:8+(r-3);              // ホワイト・期が浅い・課題あり → 2ブース
-  return r===1?25:r===2?6:2+Math.max(0,r-3);               // それ以外は3ブース以降
+  if(I.train)return r===2?0:8+(r-3);                      // ホワイト・期が浅い・課題あり → 2ブース
+  if(r===1){ const tm=(teacherById[I.tid]||{}).terms; return 25+6*Math.max(0,12-(isNaN(tm)?0:tm)); }   // 1ブースが余ったら在籍の長い先生から
+  return r===2?6:2+Math.max(0,r-3);                        // それ以外は3ブース以降
 }
 function boothCost(order,slots,infos,ctx){
   // order[i] = slots[i] に座る先生のID
@@ -4025,6 +4034,8 @@ function boothCheck(period,l,res,studs){
     if(I.mentor&&res[I.mentor]){const m=cpos(res[I.mentor]);
       if(!(m.c===p.c&&Math.abs(m.r-p.r)===1))msgs.push(['warn',tShort(tid)+'先生とメンターの'+tShort(I.mentor)+'先生が前後になっていません']);}
     const back=at[lab(p.c,p.r+1)];
+    if(back&&p.r===1&&boothTrainee(I)&&boothTrainee(boothInfo(back,period)))
+      msgs.push(['warn',b+' '+tShort(tid)+'先生と'+lab(p.c,2)+' '+tShort(back)+'先生は、どちらも育成中の先生です']);
     if(back)(studs[tid]||[]).forEach(a=>(studs[back]||[]).forEach(b2=>{   // 兄弟
       if(pairSet.has(a<b2?a+'|'+b2:b2+'|'+a))msgs.push(['warn',students[a].name+'さんと'+students[b2].name+'さんが前後（'+b+'・'+lab(p.c,p.r+1)+'）']);}));
   });
@@ -4157,7 +4168,8 @@ function boothTeacherSettingsHTML(){
   const thrSel=(id,cur)=>'<select id="'+id+'"><option value="">決めていない</option>'+
     byNum.map(t=>'<option value="'+t.id+'"'+(cur===t.id?' selected':'')+'>'+esc(t.id+' '+t.name)+' から</option>').join('')+'</select>';
   h+='<div class="bsec">1期目・2期目の先生（先生番号で分けます）</div>'+
-    '<div class="muted" style="font-size:11.5px">先生番号は入った順です。今の学期に1期目・2期目になる最初の先生を選んでください。学期が変わったら選び直します。</div>'+
+    '<div class="muted" style="font-size:11.5px">先生番号は入った順です。今の学期に1期目・2期目になる最初の先生を選んでください。学期が変わったら選び直します。'+
+    (BOOTH.second?'':'<br>2期目を「決めていない」にしている間は、先生名簿の在籍が1学期以下の先生（社員・カラーの先生を除く）を「期が浅い」として扱います。')+'</div>'+
     '<div style="margin:6px 0 10px;line-height:2.2">1期目（新人）：'+thrSel('bFirst',BOOTH.first||'')+'　2期目（期が浅い）：'+thrSel('bSecond',BOOTH.second||'')+'</div>';
   h+='<table class="btlist"><thead><tr><th>先生</th><th>在籍</th><th>カラー</th><th>授業に課題（主観）</th><th>自動で分かること</th></tr></thead><tbody>';
   list.forEach(t=>{const I=boothInfo(t.id,boothDay);
@@ -4165,8 +4177,9 @@ function boothTeacherSettingsHTML(){
       '<select data-bcol="'+t.id+'"><option value="">なし</option>'+BOOTH_COLORS.filter(c=>c[0]!=='red'||BOOTH.colors[t.id]==='red')
         .map(c=>'<option value="'+c[0]+'"'+(BOOTH.colors[t.id]===c[0]?' selected':'')+'>'+c[1]+'</option>').join('')+'</select>';
     const auto=I.auto.join('・');
-    const stage=I.newbie?'<b style="color:#e07b00">1期目</b>':I.shallow?'<span style="color:#7a5bc7">2期目</span>':'';
-    h+='<tr><td>'+esc(t.id+' '+t.name)+'</td><td>'+stage+'</td><td>'+sel+'</td><td style="text-align:center"><input type="checkbox" data-bcon="'+t.id+'"'+(BOOTH.concern[t.id]?' checked':'')+'></td><td>'+esc(auto||'—')+'</td></tr>';});
+    const stage=I.newbie?'<b style="color:#e07b00">1期目</b>':I.shallow?'<span style="color:#7a5bc7">'+(BOOTH.second?'2期目':'期が浅い')+'</span>':'';
+    const tmTxt=isNaN(t.terms)||t.terms<0?'':' <span class="muted">'+t.terms+'学期</span>';
+    h+='<tr><td>'+esc(t.id+' '+t.name)+'</td><td>'+stage+tmTxt+'</td><td>'+sel+'</td><td style="text-align:center"><input type="checkbox" data-bcon="'+t.id+'"'+(BOOTH.concern[t.id]?' checked':'')+'></td><td>'+esc(auto||'—')+'</td></tr>';});
   h+='</tbody></table>';
   // 1期目の先生のメンター（曜日ごと）。コマ組の新人メンター設定と同じデータ
   const firsts=list.filter(t=>boothStage(t.id)===1);
@@ -4188,8 +4201,12 @@ function boothTeacherSettingsHTML(){
     ' <span class="muted" style="font-size:11.5px">今は '+boothCols().length*boothRows()+'ブース</span></div>';
   return h;
 }
+let boothScrollKey='';
 function openBoothModal(){
   BOOTH=boothLoad();
+  /* 描き直してもスクロール位置を保つ（ブースを押すたびに上へ戻っていた）（2026-12-25） */
+  const scEls=()=>['#modal','#modal .boothbox','#modal .boothbody'].map(q=>document.querySelector(q));
+  const scPos=scEls().map(e=>e?[e.scrollTop,e.scrollLeft]:null), scWin=[window.scrollX,window.scrollY], scPrev=boothScrollKey;
   if(PERIODS.indexOf(boothDay)<0)boothDay=PERIODS.indexOf(activePeriod)>=0?activePeriod:(PERIODS[0]||'');
   const day=boothDay, lims=boothLimitsOf(day), done=((BOOTH.assign[MODE]||{})[day]);
   let h='<div class="modalbox boothbox"><div class="modalhd"><b>🪑 ブース割</b><button class="mclose" onclick="closeModal()">×</button></div>';
@@ -4208,6 +4225,8 @@ function openBoothModal(){
   h+='</div><div class="modalfoot"><button class="toolbtn" onclick="closeModal()">閉じる</button></div></div>';
   const md=document.getElementById('modal'); md.innerHTML=h; md.style.display='flex';
   boothFitPoster();
+  boothScrollKey=MODE+'|'+day+'|'+boothView;   // 期・表示を切り替えたときは上から見せる
+  if(scPrev===boothScrollKey){ scEls().forEach((e,i)=>{ if(e&&scPos[i]){e.scrollTop=scPos[i][0];e.scrollLeft=scPos[i][1];} }); window.scrollTo(scWin[0],scWin[1]); }
   md.querySelectorAll('[data-bday]').forEach(b=>b.onclick=()=>{boothDay=b.dataset.bday;boothPick=null;openBoothModal();});
   md.querySelectorAll('[data-bview]').forEach(b=>b.onclick=()=>{boothView=b.dataset.bview;openBoothModal();});
   const auto=(list)=>{
