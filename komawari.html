@@ -217,10 +217,28 @@ tr.drow.ddone td:not(.dck){text-decoration:line-through;}
 .pin td:first-child{border-left:none!important;}
 .pin tr+tr td{border-top:1px solid #999!important;}
 .pst{line-height:1.25;}
-.pr1,.pr3{display:flex;justify-content:space-between;font-size:8.5px;color:#333;}
-.pnm{font-size:11.5px;font-weight:700;}
+.pr1,.pr3{display:flex;justify-content:space-between;font-size:9.5px;color:#333;white-space:nowrap;overflow:hidden;}
+.pr1 span:first-child,.pr3 span:first-child{flex:0 1 auto;min-width:0;overflow:hidden;} .pr1 span:last-child,.pr3 span:last-child{flex:none;}
+.pnm{font-size:14px;font-weight:700;white-space:nowrap;line-height:1.35;}
 .pgrp{text-align:center;font-weight:800;padding:8px 0;font-size:11px;}
-@media print{ .ppage{page-break-after:always;} .ppage:last-child{page-break-after:auto;} }
+/* ブース割の印刷：A4横。掲示用は社内ツールと同じ4in1（2×2）（2026-12-25） */
+@page booth{size:A4 landscape;margin:5mm;}
+@media print{
+  .modal:has(.boothbox){padding:0!important;}
+  .boothbox{page:booth;display:block!important;overflow:visible!important;width:auto!important;background:#fff;}
+  .boothbox .modalhd,.boothbox .btabs{display:none!important;}
+  .boothbody{padding:0!important;}
+  .boothbox.bv-poster .bprinttitle{display:none;}
+  .pfit{height:auto!important;overflow:visible!important;}
+  .pfitin{width:auto!important;transform:none!important;}
+  .psheet{display:grid;grid-template-columns:141mm 141mm;grid-template-rows:98mm 98mm;gap:3mm 5mm;height:199mm;overflow:hidden;break-after:page;break-inside:avoid;}
+  .psheet:last-child{break-after:auto;}
+  .pslot{overflow:hidden;}
+  .ppage{margin:0;transform:scale(var(--psc,.5));transform-origin:0 0;}
+  .pmeta,.pr1,.pr3{color:#000;}
+  .bmaps{gap:3mm 2mm;} .bmap{padding:4px;border-color:#999;} .bcell{width:73px!important;height:44px!important;}
+  .bmsgs,.boothbox.bv-map .bbd{display:none;}   /* 壁に貼るので、注意書きと「新」「育」の印は紙に出さない */
+}
 /* 名簿モーダル */
 .modal{display:none;position:fixed;inset:0;z-index:200;background:rgba(20,28,40,.5);align-items:center;justify-content:center;}
 .modalbox{background:#fff;border-radius:12px;width:min(560px,92vw);max-height:86vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.3);}
@@ -1622,7 +1640,8 @@ const EXCLUDE_PERIOD=/合宿/;   // 終日ブロックは盤面対象外
      違っていたら「知らない時間割」に落ちて、従来どおり出てきた順に番号を振る。 */
 const KOUSYU_TABLE={
   '8限':{season:'冬期',
-    slots:[['08:40','10:10'],['10:20','11:40'],['12:40','14:00'],['14:10','15:30'],
+    slots:[['08:40','10:00'],['10:10','11:30'],   // 2限は10:10始まり（社内の掲示用・生徒名簿のとおり。2026-12-25 に 10:20 から直した）
+           ['12:40','14:00'],['14:10','15:30'],
            ['15:40','17:00'],['17:10','18:30'],['18:45','20:05'],['20:15','21:35']]},
   '7限':{season:null,          // 夏期か春期か。月で決める
     slots:[['09:30','10:50'],['11:00','12:20'],['13:30','14:50'],['15:00','16:20'],
@@ -4085,14 +4104,15 @@ function boothPosterCell(period,tid,l,gmap){
   const g=gmap[period+'|'+tid+'|'+l];
   const ks=komas.filter(k=>k.period===period&&k.teacherId===tid&&k.limitNo===l);
   if(!ks.length&&!g)return '<td class="pcell pnone" colspan="2"></td>';
-  if(!ks.length)return '<td class="pcell pgroup" colspan="2"><div class="pgrp">集団<br>'+esc((g.subjects||[]).join('・'))+'</div></td>';
+  if(!ks.length)return '<td class="pcell pgroup" colspan="2"><div class="pgrp">'+esc((g.subjects||[]).join('・'))+'</div></td>';
   // 席は2つ。中高(半分に分かれない授業)を先に入れ、小学生の前半・後半はあいている席に上下で入れる
   const seats=[{full:null,h1:null,h2:null},{full:null,h1:null,h2:null}];
   ks.filter(k=>!k.half).forEach(k=>{const s=seats.find(x=>!x.full&&!x.h1&&!x.h2);if(s)s.full=k;});
   [1,2].forEach(h=>ks.filter(k=>k.half===h).forEach(k=>{const s=seats.find(x=>!x.full&&!x['h'+h]);if(s)s['h'+h]=k;}));
+  const nmW=n=>[...String(n||'')].reduce((a,c)=>a+(/[ -~\u3000]/.test(c)?0.5:1),0);   // 名前の幅（文字数）
   const card=k=>{if(!k)return '';const s=students[k.sid]||{};
     return '<div class="pst"><div class="pr1"><span>'+esc(s.school||'')+'</span><span>'+esc(s.grade||'')+'</span></div>'+
-      '<div class="pnm">'+esc(s.name||'')+'</div><div class="pr3"><span>'+esc(k.subject||'')+'</span><span>'+esc(k.sid)+'</span></div></div>';};
+      '<div class="pnm"'+(nmW(s.name)>6?' style="font-size:'+Math.floor(86/nmW(s.name)*10)/10+'px"':'')+'>'+esc(s.name||'')+'</div><div class="pr3"><span>'+esc(String(k.subject||'').replace(/[(（]講習[)）]/g,''))+'</span><span>'+esc(k.sid)+'</span></div></div>';};
   const split=seats.some(x=>x.h1||x.h2);
   const inner=split
     ? '<table class="pin"><tr>'+seats.map(x=>x.full?'<td rowspan="2">'+card(x.full)+'</td>':'<td>'+card(x.h1)+'</td>').join('')+'</tr>'+
@@ -4106,11 +4126,17 @@ function boothPosterCell(period,tid,l,gmap){
 const POSTER_W=1100;
 function boothFitPoster(){
   const box=document.querySelector('.pfit'), inner=box&&box.querySelector('.pfitin'); if(!inner)return;
+  /* 印刷用の縮小率：A4横の4分の1（141mm×98mm）に、いちばん大きいページが収まるように */
+  const mm=96/25.4, pp=[...inner.querySelectorAll('.ppage')];
+  if(pp.length&&pp[0].offsetHeight)inner.style.setProperty('--psc',Math.min(...pp.map(e=>Math.min(141*mm/e.offsetWidth,98*mm/e.offsetHeight)))*0.995);
   const sc=Math.min(1,box.clientWidth/POSTER_W);
   inner.style.transform=sc<1?'scale('+sc+')':''; 
   box.style.height=sc<1?Math.ceil(inner.offsetHeight*sc)+'px':'';
 }
-window.addEventListener('resize',()=>boothFitPoster());
+window.addEventListener('resize',()=>{ if(!matchMedia('print').matches)boothFitPoster(); });
+/* 統合版の中でも、このツールの画面だけを紙に出す（Chromeのメニューから印刷すると外枠ごと出てしまう） */
+function boothPrint(){ boothFitPoster(); window.print(); }
+window.addEventListener('keydown',e=>{ if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='p'&&document.querySelector('#modal .boothbox')&&document.getElementById('modal').style.display!=='none'){ e.preventDefault(); boothPrint(); } });
 function boothPosterHTML(period){
   const day=((BOOTH.assign[MODE]||{})[period]||{}), gmap=groupAssignedMap();
   const slots=limitsFor(period);
@@ -4126,13 +4152,15 @@ function boothPosterHTML(period){
   const timesOf=l=>{const ss=slots.filter(s=>s.limit===l);
     const el=ss.filter(s=>s.half).map(s=>s.time), full=(NORMAL_FULL[(period==='土')?'土':'平日']||{})[l]||(ss.find(s=>!s.half)||{}).time||'';
     return {el:el.map(t=>rng(t,45)).join(''), mid:full?rng(full,80):''};};
+  const kouTime=l=>{const x=limitsK[l-1]; return x?rng(x[0],80):l+'限';};
   const today=new Date(), made=today.getFullYear()+'/'+String(today.getMonth()+1).padStart(2,'0')+'/'+String(today.getDate()).padStart(2,'0');
   const PER=5, pages=[];for(let i=0;i<tids.length;i+=PER)pages.push(tids.slice(i,i+PER));
   // 先生の列の幅は人数によらず同じ。人数が少ないページは右が空く（本物と同じ）
   const W={lim:22,time:62,teach:190};
-  return pages.map((pg,pi)=>{
+  const fullW=W.lim+(MODE==='tsu'?W.time*2:W.time)+PER*W.teach;
+  const html=pages.map((pg,pi)=>{
     const width=W.lim+(MODE==='tsu'?W.time*2:W.time)+pg.length*W.teach;
-    let h='<div class="ppage"><div class="phd"><div><b>'+esc(period)+(MODE==='tsu'?'曜日':'')+'</b><br>'+(MODE==='tsu'?'通常時間割(掲示用)':'講習時間割(掲示用)')+'</div>'+
+    let h='<div class="pslot"><div class="ppage" style="width:'+fullW+'px"><div class="phd"><div><b>'+esc(period)+(MODE==='tsu'?'曜日':'')+'</b><br>'+(MODE==='tsu'?'通常時間割(掲示用)':'講習時間割(掲示用)')+'</div>'+
       '<div class="pmeta">作成日 '+made+'　ページ '+(pi+1)+'</div></div>'+
       '<table class="ptbl" style="width:'+width+'px"><colgroup><col style="width:'+W.lim+'px">'+
       (MODE==='tsu'?'<col style="width:'+W.time+'px"><col style="width:'+W.time+'px">':'<col style="width:'+W.time+'px">')+
@@ -4145,15 +4173,17 @@ function boothPosterHTML(period){
       // 1段目：手書きしていたブース名の欄
       h+='<tr class="pbrow"><td class="plim" rowspan="2">'+(l||'')+'</td>'+
         (MODE==='tsu'?'<td class="ptime" rowspan="2">'+tm.el+'</td><td class="ptime" rowspan="2">'+tm.mid+'</td>'
-          :'<td class="ptime" rowspan="2">'+esc(boothLimitLabel(period,l))+'</td>')+
+          :'<td class="ptime" rowspan="2">'+kouTime(l)+'</td>')+
         pg.map(t=>{const has=komas.some(k=>k.period===period&&k.teacherId===t&&k.limitNo===l);
           const g=gmap[period+'|'+t+'|'+l];
           const b=(day[l]||{})[t]||'';
           return '<td colspan="2" class="pbooth">'+(has?esc(b):g?'<span class="pgtag">集団</span>':'')+'</td>';}).join('')+'</tr>';
       h+='<tr class="pcrow">'+pg.map(t=>boothPosterCell(period,t,l,gmap)).join('')+'</tr>';
     });
-    return h+'</tbody></table></div>';
-  }).join('');
+    return h+'</tbody></table></div></div>';
+  });
+  let out='';for(let i=0;i<html.length;i+=4)out+='<div class="psheet">'+html.slice(i,i+4).join('')+'</div>';   // 紙1枚に4ページ
+  return out;
 }
 function boothTeacherSettingsHTML(){
   const term=boothTermNow(), stale=BOOTH.colorTerm&&BOOTH.colorTerm!==term;
@@ -4209,10 +4239,11 @@ function openBoothModal(){
   const scPos=scEls().map(e=>e?[e.scrollTop,e.scrollLeft]:null), scWin=[window.scrollX,window.scrollY], scPrev=boothScrollKey;
   if(PERIODS.indexOf(boothDay)<0)boothDay=PERIODS.indexOf(activePeriod)>=0?activePeriod:(PERIODS[0]||'');
   const day=boothDay, lims=boothLimitsOf(day), done=((BOOTH.assign[MODE]||{})[day]);
-  let h='<div class="modalbox boothbox"><div class="modalhd"><b>🪑 ブース割</b><button class="mclose" onclick="closeModal()">×</button></div>';
+  let h='<div class="modalbox boothbox bv-'+boothView+'"><div class="modalhd"><b>🪑 ブース割</b><button class="mclose" onclick="closeModal()">×</button></div>';
   h+='<div class="btabs bnoprint">'+PERIODS.map(p=>'<button class="dmode'+(p===day?' on':'')+'" data-bday="'+esc(p)+'">'+esc(p)+'</button>').join('')+'</div>';
   h+='<div class="btabs bnoprint">'+[['map','ブース図'],['poster','掲示用（手書きの形）'],['list','先生ごと'],['set','先生の設定']].map(v=>'<button class="dmode'+(boothView===v[0]?' on':'')+'" data-bview="'+v[0]+'">'+v[1]+'</button>').join('')+
-    ' <button class="toolbtn primary" id="bAuto">'+esc(day)+'を自動で割り振る</button> <button class="toolbtn" id="bAutoAll">全部の'+(MODE==='tsu'?'曜日':'期')+'</button></div>';
+    ' <button class="toolbtn primary" id="bAuto">'+esc(day)+'を自動で割り振る</button> <button class="toolbtn" id="bAutoAll">全部の'+(MODE==='tsu'?'曜日':'期')+'</button>'+
+    (boothView!=='set'&&lims.length&&done?' <button class="toolbtn" id="bPrint">'+esc(day)+'を印刷（A4横'+(boothView==='poster'?'・4in1':'')+'）</button>':'')+'</div>';
   h+='<div class="boothbody"><div class="bprinttitle">'+esc(day)+'　ブース割（'+esc(MODE==='tsu'?'通常':'講習')+'）</div>';
   if(boothView==='set')h+=boothTeacherSettingsHTML();
   else if(!lims.length)h+='<div class="muted">この'+(MODE==='tsu'?'曜日':'期')+'にブースで授業する先生がいません。</div>';
@@ -4233,6 +4264,7 @@ function openBoothModal(){
     const has=list.some(p=>(BOOTH.assign[MODE]||{})[p]);
     if(has&&!confirm('今のブース割（手で入れ替えた分も）を、自動で割り振り直します。よろしいですか？'))return;
     list.forEach(p=>boothAutoDay(p)); boothSave(); boothView=boothView==='set'?'map':boothView; openBoothModal();};
+  { const pb=document.getElementById('bPrint'); if(pb)pb.onclick=boothPrint; }
   document.getElementById('bAuto').onclick=()=>auto([day]);
   document.getElementById('bAutoAll').onclick=()=>auto(PERIODS.slice());
   md.querySelectorAll('[data-bb]').forEach(td=>td.onclick=()=>{
