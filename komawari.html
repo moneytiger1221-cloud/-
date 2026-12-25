@@ -221,6 +221,13 @@ tr.drow.ddone td:not(.dck){text-decoration:line-through;}
 .pr1 span:first-child,.pr3 span:first-child{flex:0 1 auto;min-width:0;overflow:hidden;} .pr1 span:last-child,.pr3 span:last-child{flex:none;}
 .pnm{font-size:14px;font-weight:700;white-space:nowrap;line-height:1.35;}
 .pgrp{text-align:center;font-weight:800;padding:8px 0;font-size:11px;}
+/* 6in1は1ページの幅が狭いので、文字を大きくし、科目と生徒番号を2行に分けて縦のあきを使う（2026-12-25） */
+.six .pnm{font-size:min(18px,var(--nf,18px));line-height:1.4;}
+.six .pr1,.six .pr3{font-size:12.5px;}
+.six .pr3{display:block;line-height:1.3;} .six .pr3 span{display:block;}
+.six .pcrow td{height:86px;} .six .pbooth{height:27px;font-size:22px;}
+.six .ptbl th{font-size:14px;} .six .ptbl .ptime{font-size:12.5px;} .six .ptbl .plim{font-size:14px;}
+.six .phd{font-size:14px;} .six .pmeta{font-size:12.5px;} .six .pgrp{font-size:15px;} .six .pgtag{font-size:16px;}
 /* ブース割の印刷：A4横。掲示用は社内ツールと同じ4in1（2×2）（2026-12-25） */
 @page booth{size:A4 landscape;margin:5mm;}
 @media print{
@@ -233,6 +240,7 @@ tr.drow.ddone td:not(.dck){text-decoration:line-through;}
   .pfitin{width:auto!important;transform:none!important;}
   .psheet{display:grid;grid-template-columns:141mm 141mm;grid-template-rows:98mm 98mm;gap:3mm 5mm;height:199mm;overflow:hidden;break-after:page;break-inside:avoid;}
   .psheet:last-child{break-after:auto;}
+  .six .psheet{grid-template-columns:94mm 94mm 94mm;gap:3mm 2.5mm;}   /* 6in1（3×2） */
   .pslot{overflow:hidden;}
   .ppage{margin:0;transform:scale(var(--psc,.5));transform-origin:0 0;}
   .pmeta,.pr1,.pr3{color:#000;}
@@ -4112,7 +4120,7 @@ function boothPosterCell(period,tid,l,gmap){
   const nmW=n=>[...String(n||'')].reduce((a,c)=>a+(/[ -~\u3000]/.test(c)?0.5:1),0);   // 名前の幅（文字数）
   const card=k=>{if(!k)return '';const s=students[k.sid]||{};
     return '<div class="pst"><div class="pr1"><span>'+esc(s.school||'')+'</span><span>'+esc(s.grade||'')+'</span></div>'+
-      '<div class="pnm"'+(nmW(s.name)>6?' style="font-size:'+Math.floor(86/nmW(s.name)*10)/10+'px"':'')+'>'+esc(s.name||'')+'</div><div class="pr3"><span>'+esc(String(k.subject||'').replace(/[(（]講習[)）]/g,''))+'</span><span>'+esc(k.sid)+'</span></div></div>';};
+      '<div class="pnm"'+(()=>{const f=Math.floor(86/Math.max(1,nmW(s.name))*10)/10; return ' style="--nf:'+f+'px'+(f<14&&!boothSix?';font-size:'+f+'px':'')+'"';})()+'>'+esc(s.name||'')+'</div><div class="pr3"><span>'+esc(String(k.subject||'').replace(/[(（]講習[)）]/g,''))+'</span><span>'+esc(k.sid)+'</span></div></div>';};
   const split=seats.some(x=>x.h1||x.h2);
   const inner=split
     ? '<table class="pin"><tr>'+seats.map(x=>x.full?'<td rowspan="2">'+card(x.full)+'</td>':'<td>'+card(x.h1)+'</td>').join('')+'</tr>'+
@@ -4126,9 +4134,9 @@ function boothPosterCell(period,tid,l,gmap){
 const POSTER_W=1100;
 function boothFitPoster(){
   const box=document.querySelector('.pfit'), inner=box&&box.querySelector('.pfitin'); if(!inner)return;
-  /* 印刷用の縮小率：A4横の4分の1（141mm×98mm）に、いちばん大きいページが収まるように */
+  /* 印刷用の縮小率：A4横の4分の1（141mm×98mm）か6分の1（94mm×98mm）に、いちばん大きいページが収まるように */
   const mm=96/25.4, pp=[...inner.querySelectorAll('.ppage')];
-  if(pp.length&&pp[0].offsetHeight)inner.style.setProperty('--psc',Math.min(...pp.map(e=>Math.min(141*mm/e.offsetWidth,98*mm/e.offsetHeight)))*0.995);
+  if(pp.length&&pp[0].offsetHeight)inner.style.setProperty('--psc',Math.min(...pp.map(e=>Math.min((inner.classList.contains('six')?94:141)*mm/e.offsetWidth,98*mm/e.offsetHeight)))*0.995);
   const sc=Math.min(1,box.clientWidth/POSTER_W);
   inner.style.transform=sc<1?'scale('+sc+')':''; 
   box.style.height=sc<1?Math.ceil(inner.offsetHeight*sc)+'px':'';
@@ -4137,6 +4145,10 @@ window.addEventListener('resize',()=>{ if(!matchMedia('print').matches)boothFitP
 /* 統合版の中でも、このツールの画面だけを紙に出す（Chromeのメニューから印刷すると外枠ごと出てしまう） */
 function boothPrint(){ boothFitPoster(); window.print(); }
 window.addEventListener('keydown',e=>{ if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='p'&&document.querySelector('#modal .boothbox')&&document.getElementById('modal').style.display!=='none'){ e.preventDefault(); boothPrint(); } });
+/* 紙1枚に何ページ入れるか（2026-12-25 カネコさん）：4枚まで＝4in1、5・6枚＝6in1で1枚、7・8枚＝4in1で2枚。
+   考え方は「6in1にすると紙が減るときだけ6in1」。9枚以上も同じ（9〜12枚は6in1で2枚） */
+const boothPerSheet=n=>Math.ceil(n/6)<Math.ceil(n/4)?6:4;
+let boothSix=false;
 function boothPosterHTML(period){
   const day=((BOOTH.assign[MODE]||{})[period]||{}), gmap=groupAssignedMap();
   const slots=limitsFor(period);
@@ -4158,6 +4170,7 @@ function boothPosterHTML(period){
   // 先生の列の幅は人数によらず同じ。人数が少ないページは右が空く（本物と同じ）
   const W={lim:22,time:62,teach:190};
   const fullW=W.lim+(MODE==='tsu'?W.time*2:W.time)+PER*W.teach;
+  const per=boothPerSheet(pages.length); boothSix=per===6;
   const html=pages.map((pg,pi)=>{
     const width=W.lim+(MODE==='tsu'?W.time*2:W.time)+pg.length*W.teach;
     let h='<div class="pslot"><div class="ppage" style="width:'+fullW+'px"><div class="phd"><div><b>'+esc(period)+(MODE==='tsu'?'曜日':'')+'</b><br>'+(MODE==='tsu'?'通常時間割(掲示用)':'講習時間割(掲示用)')+'</div>'+
@@ -4182,7 +4195,7 @@ function boothPosterHTML(period){
     });
     return h+'</tbody></table></div></div>';
   });
-  let out='';for(let i=0;i<html.length;i+=4)out+='<div class="psheet">'+html.slice(i,i+4).join('')+'</div>';   // 紙1枚に4ページ
+  let out='';for(let i=0;i<html.length;i+=per)out+='<div class="psheet">'+html.slice(i,i+per).join('')+'</div>';
   return out;
 }
 function boothTeacherSettingsHTML(){
@@ -4239,17 +4252,18 @@ function openBoothModal(){
   const scPos=scEls().map(e=>e?[e.scrollTop,e.scrollLeft]:null), scWin=[window.scrollX,window.scrollY], scPrev=boothScrollKey;
   if(PERIODS.indexOf(boothDay)<0)boothDay=PERIODS.indexOf(activePeriod)>=0?activePeriod:(PERIODS[0]||'');
   const day=boothDay, lims=boothLimitsOf(day), done=((BOOTH.assign[MODE]||{})[day]);
+  boothSix=false; const posterHTML=boothView==='poster'&&lims.length&&done?boothPosterHTML(day):'';
   let h='<div class="modalbox boothbox bv-'+boothView+'"><div class="modalhd"><b>🪑 ブース割</b><button class="mclose" onclick="closeModal()">×</button></div>';
   h+='<div class="btabs bnoprint">'+PERIODS.map(p=>'<button class="dmode'+(p===day?' on':'')+'" data-bday="'+esc(p)+'">'+esc(p)+'</button>').join('')+'</div>';
   h+='<div class="btabs bnoprint">'+[['map','ブース図'],['poster','掲示用（手書きの形）'],['list','先生ごと'],['set','先生の設定']].map(v=>'<button class="dmode'+(boothView===v[0]?' on':'')+'" data-bview="'+v[0]+'">'+v[1]+'</button>').join('')+
     ' <button class="toolbtn primary" id="bAuto">'+esc(day)+'を自動で割り振る</button> <button class="toolbtn" id="bAutoAll">全部の'+(MODE==='tsu'?'曜日':'期')+'</button>'+
-    (boothView!=='set'&&lims.length&&done?' <button class="toolbtn" id="bPrint">'+esc(day)+'を印刷（A4横'+(boothView==='poster'?'・4in1':'')+'）</button>':'')+'</div>';
+    (boothView!=='set'&&lims.length&&done?' <button class="toolbtn" id="bPrint">'+esc(day)+'を印刷（A4横'+(boothView==='poster'?'・'+(boothSix?6:4)+'in1':'')+'）</button>':'')+'</div>';
   h+='<div class="boothbody"><div class="bprinttitle">'+esc(day)+'　ブース割（'+esc(MODE==='tsu'?'通常':'講習')+'）</div>';
   if(boothView==='set')h+=boothTeacherSettingsHTML();
   else if(!lims.length)h+='<div class="muted">この'+(MODE==='tsu'?'曜日':'期')+'にブースで授業する先生がいません。</div>';
   else if(!done)h+='<div class="muted" style="padding:14px 0">まだ割り振っていません。上の「自動で割り振る」を押してください。<br>先に「先生の設定」でカラーを入れておくと、ルールどおりに並びます。</div>';
   else if(boothView==='list')h+=boothListHTML(day);
-  else if(boothView==='poster')h+='<div class="pfit"><div class="pfitin">'+boothPosterHTML(day)+'</div></div>';
+  else if(boothView==='poster')h+='<div class="pfit"><div class="pfitin'+(boothSix?' six':'')+'">'+posterHTML+'</div></div>';
   else h+='<div class="muted bnoprint" style="font-size:11.5px;margin-bottom:6px">ブースを2つ続けて押すと入れ替わります。下が入口側（1ブース）。　'+
       '<span class="btag">社</span>社員 <span class="btag bnew">新</span>新人 <span class="btag btr">育</span>2ブース候補（ホワイト・期が浅い・課題あり）</div>'+
       '<div class="bmaps">'+lims.map(l=>boothMapHTML(day,l)).join('')+'</div>';
