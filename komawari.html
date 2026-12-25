@@ -1609,7 +1609,7 @@ function toggleFemPref(sid){ if(FEMALE_PREF.has(sid))FEMALE_PREF.delete(sid); el
 const LSFOK='komawari_femok_v1';
 let FEMALE_OK={}; try{FEMALE_OK=JSON.parse(LS.get(LSFOK)||'{}')||{};}catch(e){}
 function femNG(sid,tid){ const t=teacherById[tid]; return !!t&&FEMALE_PREF.has(sid)&&t.gender==='男'&&(FEMALE_OK[sid]||[]).indexOf(tid)<0; }
-/* 社内名簿の性別がまちがっている生徒の直し（例：ある生徒は女子）。{生徒番号:'女'|'男'}（2026-12-22） */
+/* 社内名簿の性別がまちがっている生徒の直し。{生徒番号:'女'|'男'}（2026-12-22） */
 const LSGFIX='komawari_gender_v1';
 let GENDER_FIX={}; try{GENDER_FIX=JSON.parse(LS.get(LSGFIX)||'{}')||{};}catch(e){}
 /* 体験生を持ってよい先生（カラーでなくても。例：体験生が得意な佐藤 希星先生）（2026-12-22） */
@@ -2103,15 +2103,18 @@ let ngMiss=[];   // 「かえて欲しい」なのに、生徒名か先生番号
 function saveNG(){try{LS.set(LSNG,JSON.stringify(NGP));}catch(e){}flashSave();}
 function ngOf(sid,tid){ const x=tid&&NGP[sid+'|'+tid]; return x&&!x.off?x:null; }
 const isKaete=v=>/^[かカ][えヱへ]てほしい$/.test(String(v||'').replace(/欲/g,'ほ').replace(/\s/g,''));
-function ngWhy(x){ return x.src==='survey'?((x.term||'')+'のアンケートで「かえて欲しい」'+(x.sub?'（'+x.sub+'）':'')):'手で登録'; }
+/* ⑤は別の答えでも、コメントが「変えて欲しい」「先生を変えて欲しい」で始まるものは同じ扱いにする（2026-12-26 カネコさん確認）。
+   「席を〜」「居残りの制度を〜」などを拾わないよう、書き出しだけを見る */
+const isKaeteCom=v=>/^(先生を?)?[変替代か]えて(欲|ほ)しい/.test(String(v||'').replace(/[\s　]/g,''));
+function ngWhy(x){ return x.src==='survey'?((x.term||'')+'のアンケート'+(x.com?'のコメント':'')+'で「かえて欲しい」'+(x.sub?'（'+x.sub+'）':'')):'手で登録'; }
 function syncNGFromSurvey(){
   ngMiss=[]; if(!LINK.survey)return;
   const byCode={};teachers.forEach(t=>byCode[String(t.id).slice(-3)]=t.id); let add=false;
-  LINK.survey.records.forEach(r=>{ if(!isKaete(r.q5))return;
+  LINK.survey.records.forEach(r=>{ const com=!isKaete(r.q5)&&isKaeteCom(r.comment); if(!isKaete(r.q5)&&!com)return;
     const sid=sidFromName(LINK.survey.aliases[r.studentName]||r.studentName), tid=byCode[String(r.teacherCode||'').replace(/\D/g,'').slice(-3)];
     if(!sid||!tid){ ngMiss.push({name:r.studentName,grade:r.grade||'',code:r.teacherCode,sub:r.subject,term:r.term||'',noStu:!sid,noTea:!tid,tid}); return; }
     const k=sid+'|'+tid; if(NGP[k])return;
-    NGP[k]={src:'survey',term:r.term||'',sub:r.subject||''}; add=true; });
+    NGP[k]=Object.assign({src:'survey',term:r.term||'',sub:r.subject||''},com?{com:1}:{}); add=true; });
   if(add)try{LS.set(LSNG,JSON.stringify(NGP));}catch(e){}
 }
 /* ---- 前の学期からの担当（通常コマの継続）（2026-12-26） ----
@@ -2166,7 +2169,7 @@ function computeCompat(){
       const tid=byCode[String(r.teacherCode||'').replace(/\D/g,'').slice(-3)];
       if(!sid||!tid)return;
       const a=surveyAvg(r); if(a===null)return;
-      if(isKaete(r.q5))return;
+      if(isKaete(r.q5)||isKaeteCom(r.comment))return;
       const oth=(peers[(r.term||'')+'|'+normJoinName(LINK.survey.aliases[r.studentName]||r.studentName)]||[]).filter(x=>last3(x.teacherCode)!==last3(r.teacherCode)).map(surveyAvg).filter(x=>x!==null);
       const oa=oth.length?oth.reduce((x,y)=>x+y,0)/oth.length:null;
       if(oa!==null&&oa-a>=CT.surveyGap-1e-9)
@@ -3666,7 +3669,7 @@ function renderPanel(){
 function openNG(){
   const tnm=t=>teacherById[t]?teacherById[t].name:t, snm=x=>students[x]?students[x].name+'（'+students[x].school+students[x].grade+'）':'（名簿に無い）'+x;
   const ks=Object.keys(NGP).filter(k=>!NGP[k].off).sort();
-  let h='<div class="modalmeta">ここに登録した組み合わせは、イレギュラー（赤）に出て、自動コマ組でも担当にしません（講習・通常とも）。<br>アンケートの⑤が「かえて欲しい」なら自動で登録します。アンケートを入れ替えても登録は残ります。</div>'+
+  let h='<div class="modalmeta">ここに登録した組み合わせは、イレギュラー（赤）に出て、自動コマ組でも担当にしません（講習・通常とも）。<br>アンケートの⑤が「かえて欲しい」か、コメントが「変えて欲しい」で始まるなら自動で登録します。アンケートを入れ替えても登録は残ります。</div>'+
     '<div class="modaltbl"><table><thead><tr><th>生徒</th><th>合わない先生</th><th>理由</th><th></th></tr></thead><tbody>'+
     (ks.map(k=>{const [sid,tid]=k.split('|');return '<tr><td>'+esc(snm(sid))+'</td><td><b>'+esc(tnm(tid))+'</b></td><td>'+esc(ngWhy(NGP[k]))+'</td><td><button class="toolbtn ngoff" data-k="'+k+'">解除</button></td></tr>';}).join('')||'<tr><td colspan="4" class="muted">登録はありません</td></tr>')+
     ngMiss.map(m=>'<tr><td>'+esc(m.name)+' '+esc(m.grade)+'</td><td>'+esc(m.tid?tnm(m.tid):'番号'+m.code)+'</td><td>'+esc(m.term+'のアンケートで「かえて欲しい」（'+m.sub+'）')+'<br><span style="color:var(--err)">'+(m.noStu?'今の生徒名簿にこの名前がありません':'今の先生名簿にこの番号がありません')+'</span></td><td></td></tr>').join('')+
