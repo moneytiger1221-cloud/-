@@ -225,11 +225,12 @@ tr.drow.ddone td:not(.dck){text-decoration:line-through;}
 .six .pnm{font-size:min(18px,var(--nf,18px));line-height:1.4;}
 .six .pr1,.six .pr3{font-size:12.5px;}
 .six .pr3{display:block;line-height:1.3;} .six .pr3 span{display:block;}
-.six .pcrow td{height:86px;} .six .pbooth{height:27px;font-size:22px;}
+.six .pcrow td{height:83px;} .six .pbooth{height:27px;font-size:22px;}
 .six .ptbl th{font-size:14px;} .six .ptbl .ptime{font-size:12.5px;} .six .ptbl .plim{font-size:14px;}
 .six .phd{font-size:14px;} .six .pmeta{font-size:12.5px;} .six .pgrp{font-size:15px;} .six .pgtag{font-size:16px;}
 /* ブース割の印刷：A4横。掲示用は社内ツールと同じ4in1（2×2）（2026-12-25） */
 @page booth{size:A4 landscape;margin:5mm;}
+@page booth6{size:A4 portrait;margin:5mm;}   /* 6in1は縦向きで2列×3行（2026-12-26） */
 @media print{
   .modal:has(.boothbox){padding:0!important;}
   .boothbox{page:booth;display:block!important;overflow:visible!important;width:auto!important;background:#fff;}
@@ -240,7 +241,8 @@ tr.drow.ddone td:not(.dck){text-decoration:line-through;}
   .pfitin{width:auto!important;transform:none!important;}
   .psheet{display:grid;grid-template-columns:141mm 141mm;grid-template-rows:98mm 98mm;gap:3mm 5mm;height:199mm;overflow:hidden;break-after:page;break-inside:avoid;}
   .psheet:last-child{break-after:auto;}
-  .six .psheet{grid-template-columns:94mm 94mm 94mm;gap:3mm 2.5mm;}   /* 6in1（3×2） */
+  .boothbox.bv-six{page:booth6;}
+  .six .psheet{grid-template-columns:98.5mm 98.5mm;grid-template-rows:93.5mm 93.5mm 93.5mm;gap:2.5mm 3mm;height:286mm;}   /* 6in1（2列×3行） */
   .pslot{overflow:hidden;}
   .ppage{margin:0;transform:scale(var(--psc,.5));transform-origin:0 0;}
   .pmeta,.pr1,.pr3{color:#000;}
@@ -4134,9 +4136,9 @@ function boothPosterCell(period,tid,l,gmap){
 const POSTER_W=1100;
 function boothFitPoster(){
   const box=document.querySelector('.pfit'), inner=box&&box.querySelector('.pfitin'); if(!inner)return;
-  /* 印刷用の縮小率：A4横の4分の1（141mm×98mm）か6分の1（94mm×98mm）に、いちばん大きいページが収まるように */
-  const mm=96/25.4, pp=[...inner.querySelectorAll('.ppage')];
-  if(pp.length&&pp[0].offsetHeight)inner.style.setProperty('--psc',Math.min(...pp.map(e=>Math.min((inner.classList.contains('six')?94:141)*mm/e.offsetWidth,98*mm/e.offsetHeight)))*0.995);
+  /* 印刷用の縮小率：A4横の4分の1（141mm×98mm）か、A4縦の6分の1（98.5mm×93.5mm）に、いちばん大きいページが収まるように */
+  const six=inner.classList.contains('six'), mm=96/25.4, pp=[...inner.querySelectorAll('.ppage')];
+  if(pp.length&&pp[0].offsetHeight)inner.style.setProperty('--psc',Math.min(...pp.map(e=>Math.min((six?98.5:141)*mm/e.offsetWidth,(six?93.5:98)*mm/e.offsetHeight)))*0.995);
   const sc=Math.min(1,box.clientWidth/POSTER_W);
   inner.style.transform=sc<1?'scale('+sc+')':''; 
   box.style.height=sc<1?Math.ceil(inner.offsetHeight*sc)+'px':'';
@@ -4253,11 +4255,11 @@ function openBoothModal(){
   if(PERIODS.indexOf(boothDay)<0)boothDay=PERIODS.indexOf(activePeriod)>=0?activePeriod:(PERIODS[0]||'');
   const day=boothDay, lims=boothLimitsOf(day), done=((BOOTH.assign[MODE]||{})[day]);
   boothSix=false; const posterHTML=boothView==='poster'&&lims.length&&done?boothPosterHTML(day):'';
-  let h='<div class="modalbox boothbox bv-'+boothView+'"><div class="modalhd"><b>🪑 ブース割</b><button class="mclose" onclick="closeModal()">×</button></div>';
+  let h='<div class="modalbox boothbox bv-'+boothView+(boothSix?' bv-six':'')+'"><div class="modalhd"><b>🪑 ブース割</b><button class="mclose" onclick="closeModal()">×</button></div>';
   h+='<div class="btabs bnoprint">'+PERIODS.map(p=>'<button class="dmode'+(p===day?' on':'')+'" data-bday="'+esc(p)+'">'+esc(p)+'</button>').join('')+'</div>';
   h+='<div class="btabs bnoprint">'+[['map','ブース図'],['poster','掲示用（手書きの形）'],['list','先生ごと'],['set','先生の設定']].map(v=>'<button class="dmode'+(boothView===v[0]?' on':'')+'" data-bview="'+v[0]+'">'+v[1]+'</button>').join('')+
     ' <button class="toolbtn primary" id="bAuto">'+esc(day)+'を自動で割り振る</button> <button class="toolbtn" id="bAutoAll">全部の'+(MODE==='tsu'?'曜日':'期')+'</button>'+
-    (boothView!=='set'&&lims.length&&done?' <button class="toolbtn" id="bPrint">'+esc(day)+'を印刷（A4横'+(boothView==='poster'?'・'+(boothSix?6:4)+'in1':'')+'）</button>':'')+'</div>';
+    (boothView!=='set'&&lims.length&&done?' <button class="toolbtn" id="bPrint">'+esc(day)+'を印刷（A4'+(boothSix?'縦':'横')+(boothView==='poster'?'・'+(boothSix?6:4)+'in1':'')+'）</button>':'')+'</div>';
   h+='<div class="boothbody"><div class="bprinttitle">'+esc(day)+'　ブース割（'+esc(MODE==='tsu'?'通常':'講習')+'）</div>';
   if(boothView==='set')h+=boothTeacherSettingsHTML();
   else if(!lims.length)h+='<div class="muted">この'+(MODE==='tsu'?'曜日':'期')+'にブースで授業する先生がいません。</div>';
