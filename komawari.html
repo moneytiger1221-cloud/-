@@ -2082,7 +2082,7 @@ function loadLinkData(){
 }
 /* ---- アンケート：生徒×講師の満足度 ---- */
 const LSCT='komawari_compat_th_v1';
-const CT_DEF={surveyBad:2.5, surveyGood:4.5, q5Bad:2, gradeBad:-12, gradeGood:10, useYS:true};
+const CT_DEF={surveyGap:1, surveyBad:2.5, surveyGood:4.5, q5Bad:2, gradeBad:-12, gradeGood:10, useYS:true};
 let CT=Object.assign({},CT_DEF);
 try{CT=Object.assign({},CT_DEF,JSON.parse(LS.get(LSCT)||'{}'));}catch(e){}
 function saveCT(){try{LS.set(LSCT,JSON.stringify(CT));}catch(e){}}
@@ -2093,12 +2093,59 @@ function surveyAvg(r){
   if(!v.length)return null;
   return v.reduce((a,b)=>a+b,0)/v.length;
 }
+/* ---- 合わない先生（2026-12-26） ----
+   アンケート⑤が「かえて欲しい」の「生徒×先生」。先生を変えると約束しているので、今後ずっと担当にしない。
+   アンケートは学期ごとに入れ替えることがあるので、見つけたらここに登録して残す。手でも足せる・解除できる。
+   {'生徒番号|先生番号':{src:'survey'|'hand',term,sub,off}}  off=解除（アンケートに残っていても登録し直さない） */
+const LSNG='komawari_ng_v1';
+let NGP={}; try{NGP=JSON.parse(LS.get(LSNG)||'{}')||{};}catch(e){}
+let ngMiss=[];   // 「かえて欲しい」なのに、生徒名か先生番号が今の名簿に見つからないもの
+function saveNG(){try{LS.set(LSNG,JSON.stringify(NGP));}catch(e){}flashSave();}
+function ngOf(sid,tid){ const x=tid&&NGP[sid+'|'+tid]; return x&&!x.off?x:null; }
+const isKaete=v=>/^[かカ][えヱへ]てほしい$/.test(String(v||'').replace(/欲/g,'ほ').replace(/\s/g,''));
+function ngWhy(x){ return x.src==='survey'?((x.term||'')+'のアンケートで「かえて欲しい」'+(x.sub?'（'+x.sub+'）':'')):'手で登録'; }
+function syncNGFromSurvey(){
+  ngMiss=[]; if(!LINK.survey)return;
+  const byCode={};teachers.forEach(t=>byCode[String(t.id).slice(-3)]=t.id); let add=false;
+  LINK.survey.records.forEach(r=>{ if(!isKaete(r.q5))return;
+    const sid=sidFromName(LINK.survey.aliases[r.studentName]||r.studentName), tid=byCode[String(r.teacherCode||'').replace(/\D/g,'').slice(-3)];
+    if(!sid||!tid){ ngMiss.push({name:r.studentName,grade:r.grade||'',code:r.teacherCode,sub:r.subject,term:r.term||'',noStu:!sid,noTea:!tid,tid}); return; }
+    const k=sid+'|'+tid; if(NGP[k])return;
+    NGP[k]={src:'survey',term:r.term||'',sub:r.subject||''}; add=true; });
+  if(add)try{LS.set(LSNG,JSON.stringify(NGP));}catch(e){}
+}
+/* ---- 前の学期からの担当（通常コマの継続）（2026-12-26） ----
+   名簿の棚にある、今の学期より前の生徒名簿を新しい順に見て、「生徒×科目」の先生と、続いている学期の数を出す。
+   返す値：{map:{'生徒番号|科目':{先生番号:続いている学期数}}, terms:[使った学期]} */
+let contCache=null;
+const termNum=t=>{const m=String(t||'').match(/(\d{4})年度(\d)学期/);return m?(+m[1])*10+(+m[2]):0;};
+function buildCont(){
+  let now=''; try{ now=JUKU_TERM.mark('koma')||JUKU_TERM.want('koma')||''; }catch(e){}
+  const res={map:{},terms:[],now}; if(!termNum(now))return res;
+  let list=[]; try{ list=JUKU_ROSTER.terms().filter(t=>termNum(t)&&termNum(t)<termNum(now)&&JUKU_ROSTER.entry(t,'student')).sort((a,b)=>termNum(b)-termNum(a)); }catch(e){}
+  const per=list.map(t=>{   // 学期ごとの {生徒|科目:Set(先生)}。先生名は、その学期の先生名簿で番号に直す（退職した先生もいるため）
+    const ref=Object.assign({},tByRef), te=JUKU_ROSTER.entry(t,'teacher');
+    if(te&&te.text)parseCSV(te.text).slice(1).forEach(r=>{ const id=(r[0]||'').trim(), n=(r[1]||'').trim(); if(!/^\d+$/.test(id)||!n)return;
+      const sur=n.split(/[\s　]/)[0]; [n,n.replace(/[\s　]/g,'')].forEach(k=>ref[k]=id); if(!(sur in ref))ref[sur]=id; });
+    const m={};
+    parseCSV(JUKU_ROSTER.entry(t,'student').text).slice(1).forEach(r=>{ if(!r[0])return;
+      for(let j=0;j<6;j++){ const sub=(r[14+3*j]||'').trim(), tea=(r[16+3*j]||'').trim(); if(!sub||!tea||isTimeF(tea))continue;
+        const id=ref[tea]||ref[tea.replace(/[\s　]/g,'')]; if(!id)continue;
+        const k=r[0].trim()+'|'+normSub(sub); (m[k]=m[k]||new Set()).add(id); } });
+    return m; });
+  res.terms=list;
+  if(per.length)Object.entries(per[0]).forEach(([k,set])=>{ res.map[k]={};
+    set.forEach(id=>{ let n=1; while(per[n]&&per[n][k]&&per[n][k].has(id))n++; res.map[k][id]=n; }); });
+  return res;
+}
+const contOf=k=>{ if(!contCache)contCache=buildCont(); return contCache.map[k.sid+'|'+normSub(k.subject)]||null; };
 /* ---- 相性シグナルの算出 ----
    key: sid|tid（先生は下3桁で突合）→ {level:'bad'|'good', reasons:[...]} */
 let compat={}, compatList=[];
 function computeCompat(){
   compat={};compatList=[];
   if(!LINK.loaded)return;
+  syncNGFromSurvey();
   const push=(sid,tid,level,type,msg,sub)=>{
     if(!sid||!tid)return;
     const k=sid+'|'+tid;
@@ -2111,14 +2158,19 @@ function computeCompat(){
   // ① アンケート満足度
   if(LINK.survey){
     const byCode={};teachers.forEach(t=>byCode[last3(t.id)]=t.id);
+    /* 「かえて欲しい」はイレギュラー（合わない先生）に出すので、ここには出さない。
+       ここに出す要検討は「同じ学期の、ほかの先生への評価より低い（差がある）」だけ（2026-12-26 カネコさん：優先度が違うため） */
+    const peers={}; LINK.survey.records.forEach(r=>{ const k=(r.term||'')+'|'+normJoinName(LINK.survey.aliases[r.studentName]||r.studentName); (peers[k]=peers[k]||[]).push(r); });
     LINK.survey.records.forEach(r=>{
       const sid=sidFromName(LINK.survey.aliases[r.studentName]||r.studentName);
       const tid=byCode[String(r.teacherCode||'').replace(/\D/g,'').slice(-3)];
       if(!sid||!tid)return;
       const a=surveyAvg(r); if(a===null)return;
-      const q5=SC5[r.q5];
-      if(a<=CT.surveyBad||q5<=CT.q5Bad)
-        push(sid,tid,'bad','アンケート',`満足度 ${a.toFixed(1)}／⑤「${r.q5||'-'}」`,r.subject);
+      if(isKaete(r.q5))return;
+      const oth=(peers[(r.term||'')+'|'+normJoinName(LINK.survey.aliases[r.studentName]||r.studentName)]||[]).filter(x=>last3(x.teacherCode)!==last3(r.teacherCode)).map(surveyAvg).filter(x=>x!==null);
+      const oa=oth.length?oth.reduce((x,y)=>x+y,0)/oth.length:null;
+      if(oa!==null&&oa-a>=CT.surveyGap-1e-9)
+        push(sid,tid,'bad','アンケート',`ほかの先生より ${(oa-a).toFixed(1)} 低い（この先生 ${a.toFixed(1)}／ほか ${oa.toFixed(1)}・⑤「${r.q5||'-'}」）${r.term?' '+r.term.replace(/^\d+年度/,''):''}`,r.subject);
       else if(a>=CT.surveyGood)
         push(sid,tid,'good','アンケート',`満足度 ${a.toFixed(1)}（高評価）`,r.subject);
     });
@@ -2211,6 +2263,13 @@ function buildTrust(){
   });
   res.term=Object.keys(terms).sort((a,b)=>terms[b]-terms[a]).join('・');
   return res;
+}
+/* その先生のアンケートが q1〜q5 すべて「満足」以上だった「生徒|先生」 */
+function surveyHighMap(){
+  const m={}; if(!LINK.survey)return m; const byCode={};teachers.forEach(t=>byCode[String(t.id).slice(-3)]=t.id);
+  LINK.survey.records.forEach(r=>{ if(!['q1','q2','q3','q4'].every(q=>r[q]==='満足')||(r.q5!=='満足'&&r.q5!=='大満足'))return;
+    const sid=sidFromName(LINK.survey.aliases[r.studentName]||r.studentName), tid=byCode[String(r.teacherCode||'').replace(/\D/g,'').slice(-3)]; if(sid&&tid)m[sid+'|'+tid]=1; });
+  return m;
 }
 function compatOf(sid,tid){
   const c=compat[sid+'|'+tid]; if(!c)return null;
@@ -2848,7 +2907,7 @@ function tShort(tid){return tid?teacherById[tid].name.split(/[\s　]/)[0]:'—';
 function unifyCandidates(placements,sid,subject){
   const res=[];
   teachers.forEach(t=>{
-    let ok=true,weak=false;
+    let ok=!ngOf(sid,t.id),weak=false;
     for(const p of placements){
       // その限に稼働しているか（＝現在その先生がその限にコマを持っている）だけを条件に。
       // 定員・同校同学年/兄弟の衝突は「入替」で解消できるのでここでは見ない。
@@ -2910,6 +2969,9 @@ function computeErrors(){
     const w=WEAK[k.teacherId];if(!w)return;  // スキル未入力の先生はPDF由来の情報で判定
     if(w.forbid&&w.forbid.some(x=>k.subject.includes(x)))addErr('err','苦手',k,tn+'は「'+k.subject+'」を担当できません');
     else if(w.weak&&w.weak.some(x=>k.subject.includes(x)))addErr('warn','苦手',k,tn+'は「'+k.subject+'」が苦手です');});
+  // 合わない先生（アンケート「かえて欲しい」・手の登録）
+  placed.forEach(k=>{ const x=ngOf(k.sid,k.teacherId); if(x)
+    addErr('err','合わない',k,teacherById[k.teacherId].name+'先生は合わない先生です（'+ngWhy(x)+'）。別の先生に変えてください');});
   // gender preference
   placed.forEach(k=>{if(femNG(k.sid,k.teacherId))
     addErr('warn','性別',k,students[k.sid].name+'は女性の先生を希望（現在:'+teacherById[k.teacherId].name+'先生）');});
@@ -3006,6 +3068,25 @@ function computeChecks(){
       if(v<40) addChk('err','新人40点',`${tShort(k.teacherId)}先生（在籍${NEWBIE.has(k.teacherId)?'新人':teacherById[k.teacherId].terms+'学期'}） ${k.period} ${k.limitNo}限：${students[k.sid].name}の${c}は直近のテストが${v}点（40点未満）。新人ではなく経験のある先生に`,{period:k.period,kid:k.kid});
     });
   })();
+  /* 前の先生 t がシフトには入っているのに変わった理由（分かるものだけ） */
+  const changeWhy=(k,t)=>{ const st=students[k.sid], r=[];
+    try{ const F={'英語':'eigo','数学':'sugaku','国語':'kokugo','理科':'rika','社会':'shakai'}[core5(k.subject)], g=LINK.grade&&LINK.grade.students[k.sid];
+      if(F&&g&&g.scores&&isNewbieLike(t)){ const sc=g.scores, ks=Object.keys(sc).filter(x=>typeof sc[x][F]==='number').sort((a,b)=>(sc[b].year-sc[a].year)||(sc[b].kai-sc[a].kai)); if(ks.length&&sc[ks[0]][F]<40)r.push('直近のテストが'+sc[ks[0]][F]+'点で、経験の浅い先生'); } }catch(e){}
+    if(femNG(k.sid,t))r.push('女性の先生を希望');
+    const lv=skLevelOf(st.grade), col=skSubjectOf(k.subject), v=lv&&col?skGet(t,lv,col):''; if(v==='×'||v==='△')r.push('スキル表が'+v);
+    const here=komas.filter(x=>x!==k&&x.teacherId===t&&x.period===k.period&&x.limitNo===k.limitNo&&(!x.half||!k.half||x.half===k.half));
+    if(here.some(x=>{const o=students[x.sid];return o.school&&o.school===st.school&&o.grade===st.grade;}))r.push('同じ限に同校同学年の子がいる');
+    else if(here.length>=2)r.push('その限の席がうまっている');
+    return r.length?r.join('・'):'シフトには入っている（手で戻せます）'; };
+  // 前の学期と先生がちがうコマ（通常）。長く続いている順に出し、変わった理由も書く（2026-12-26）
+  if(MODE==='tsu'){
+    const out=[];
+    komas.forEach(k=>{ const c=contOf(k); if(!c||!k.teacherId||c[k.teacherId])return;
+      const ids=Object.keys(c).sort((a,b)=>c[b]-c[a]), t=ids[0], n=c[t];
+      const why=ngOf(k.sid,t)?'合わない先生に登録':!teacherById[t]||RETIRE.has(t)?'退職':(shiftKnown(t)&&!shiftHas(t,k.period,k.limitNo,k.half||0))?'この限はシフトに入っていない':changeWhy(k,t);
+      out.push({n,k,msg:`${students[k.sid].name}（${students[k.sid].grade}）${normSub(k.subject)} ${k.period} ${k.limitNo}限：${ids.map(x=>teacherById[x]?tShort(x):'（退職）').join('・')}→${tShort(k.teacherId)}先生。${n>=2?n+'学期続いた先生。':''}${why}`}); });
+    out.sort((a,b)=>b.n-a.n).forEach(x=>addChk('warn','担当変更',x.msg,{period:x.k.period,kid:x.k.kid},'nor'));
+  }
   // ⑦ 新人先生：担当科目と教材(フォレスタ)の種類
   NEWBIE.forEach(tid=>{
     PERIODS.forEach(p=>{
@@ -3560,10 +3641,10 @@ function renderCounters(){
         const j3=all.filter(s=>s.grade==='中３').length;
         return `<span class="cbadge tantou">担任 ${tShort(tid)} <b>${all.length}</b>人（中3 <b>${j3}</b>人）</span>`;}).join('')}`;
 }
-const FILTERS=[['all','すべて'],['継続','科目継続'],['先生重複','先生の科目兼任'],['隣接','隣接'],['苦手','苦手/不可'],['備考','シフト備考'],['定員','定員'],['性別','性別']];
+const FILTERS=[['all','すべて'],['合わない','合わない先生'],['継続','科目継続'],['先生重複','先生の科目兼任'],['隣接','隣接'],['苦手','苦手/不可'],['備考','シフト備考'],['定員','定員'],['性別','性別']];
 // チェックシートは講習用と新学期用で別物。モードに応じて項目を出し分ける。
 const CHK_FILTERS_KOU=[['all','すべて'],['コマ数','コマ数/休憩'],['集団定員','集団定員'],['スタッフ集団','スタッフ集団'],['教材','教材(フォレスタ)'],['担任','担任'],['新人','新人/メンター'],['新人科目','新人の科目'],['新人40点','新人×40点未満'],['学年差','学年差']];
-const CHK_FILTERS_NOR=[['all','すべて'],['学年科目','学年科目を揃える'],['担任','担任'],['新人','新人/メンター'],['新人科目','新人の科目'],['新人40点','新人×40点未満'],['学年差','学年差']];
+const CHK_FILTERS_NOR=[['all','すべて'],['担当変更','前の学期と先生がちがう'],['学年科目','学年科目を揃える'],['担任','担任'],['新人','新人/メンター'],['新人科目','新人の科目'],['新人40点','新人×40点未満'],['学年差','学年差']];
 function chkFilters(){return MODE==='kou'?CHK_FILTERS_KOU:CHK_FILTERS_NOR;}
 function visibleChecks(){return checks.filter(chkInSheet);}
 /* パネルのタブ（イレギュラー / チェックシート） */
@@ -3580,6 +3661,30 @@ function renderPanel(){
      <button class="ptab ${panelTab==='cmp'?'on':''}" data-t="cmp">相性 <span class="pcnt">${hasLink?compatList.length:'—'}</span>${nBad?`<span class="pdot"></span>`:''}</button>`;
   document.querySelectorAll('.ptab').forEach(b=>b.onclick=()=>{panelTab=b.dataset.t;renderPanel();});
   if(panelTab==='irr')renderErrors();else if(panelTab==='cmp')renderCompat();else renderChecks();
+}
+/* 合わない先生の一覧（足す・解除） */
+function openNG(){
+  const tnm=t=>teacherById[t]?teacherById[t].name:t, snm=x=>students[x]?students[x].name+'（'+students[x].school+students[x].grade+'）':'（名簿に無い）'+x;
+  const ks=Object.keys(NGP).filter(k=>!NGP[k].off).sort();
+  let h='<div class="modalmeta">ここに登録した組み合わせは、イレギュラー（赤）に出て、自動コマ組でも担当にしません（講習・通常とも）。<br>アンケートの⑤が「かえて欲しい」なら自動で登録します。アンケートを入れ替えても登録は残ります。</div>'+
+    '<div class="modaltbl"><table><thead><tr><th>生徒</th><th>合わない先生</th><th>理由</th><th></th></tr></thead><tbody>'+
+    (ks.map(k=>{const [sid,tid]=k.split('|');return '<tr><td>'+esc(snm(sid))+'</td><td><b>'+esc(tnm(tid))+'</b></td><td>'+esc(ngWhy(NGP[k]))+'</td><td><button class="toolbtn ngoff" data-k="'+k+'">解除</button></td></tr>';}).join('')||'<tr><td colspan="4" class="muted">登録はありません</td></tr>')+
+    ngMiss.map(m=>'<tr><td>'+esc(m.name)+' '+esc(m.grade)+'</td><td>'+esc(m.tid?tnm(m.tid):'番号'+m.code)+'</td><td>'+esc(m.term+'のアンケートで「かえて欲しい」（'+m.sub+'）')+'<br><span style="color:var(--err)">'+(m.noStu?'今の生徒名簿にこの名前がありません':'今の先生名簿にこの番号がありません')+'</span></td><td></td></tr>').join('')+
+    '</tbody></table></div>'+
+    '<div style="padding:8px 14px;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><b>足す</b><input id="ngStu" list="ngStuL" placeholder="生徒名か番号" style="padding:6px;min-width:0;flex:1 1 150px"><datalist id="ngStuL">'+
+    Object.values(students).map(x=>'<option value="'+esc(x.id+' '+x.name)+'">').join('')+'</datalist><select id="ngTea" style="padding:6px"><option value="">先生を選ぶ</option>'+teachers.filter(t=>!RETIRE.has(t.id)).map(t=>'<option value="'+t.id+'">'+esc(t.name)+'</option>').join('')+'</select><button class="toolbtn primary" id="ngAdd">登録</button></div>';
+  const md=document.getElementById('modal');
+  md.innerHTML='<div class="modalbox" style="width:min(680px,96vw)"><div class="modalhd"><b>合わない先生</b><button class="mclose" onclick="closeModal()">×</button></div>'+h+'<div class="modalfoot"><button class="toolbtn" onclick="closeModal()">閉じる</button></div></div>';
+  md.style.display='flex';
+  md.querySelectorAll('.ngoff').forEach(b=>b.onclick=()=>{ const [sid,tid]=b.dataset.k.split('|');
+    if(!confirm(snm(sid)+' と '+tnm(tid)+'先生の「合わない先生」を解除しますか？'))return;
+    NGP[b.dataset.k]=Object.assign({},NGP[b.dataset.k],{off:1}); saveNG(); renderAll(); openNG(); });
+  document.getElementById('ngAdd').onclick=()=>{
+    const q=document.getElementById('ngStu').value.trim(), t=document.getElementById('ngTea').value;
+    const id=(q.match(/^\d{6,}/)||[])[0], n=normJoinName(q);
+    const hit=id&&students[id]?[students[id]]:n?Object.values(students).filter(x=>normJoinName(x.name)===n||normJoinName(x.hira||'')===n):[];
+    if(hit.length!==1||!t){ alert(!t?'先生を選んでください':hit.length?'同じ名前の生徒が複数います。番号で選んでください':'この名前の生徒が見つかりません。候補から選んでください'); return; }
+    NGP[hit[0].id+'|'+t]={src:'hand',term:'',sub:''}; saveNG(); renderAll(); openNG(); };
 }
 /* 相性タブ：アンケート／成績／YSからの「担当を変えるべきか」シグナル */
 const CMP_FILTERS=[['all','すべて'],['bad','要検討'],['good','維持したい'],['アンケート','アンケート'],['成績','成績'],['YS','YS']];
@@ -3634,12 +3739,10 @@ function renderCompat(){
   document.getElementById('errlist').innerHTML=
     `<div class="cmpsrc">連携中: ${src.join(' / ')}　<button class="ctbtn" id="btnCT">${ctOpen?'▲ しきい値を閉じる':'▼ しきい値の設定'}</button></div>`+
     (ctOpen?`<div class="ctbox">
-      <div class="ctrow"><span class="ctlab">アンケート 要検討</span>
-        <input type="range" id="ct1" min="1" max="5" step="0.1" value="${CT.surveyBad}"><b id="ct1v">${CT.surveyBad.toFixed(1)}</b><span class="ctu">以下</span></div>
+      <div class="ctrow"><span class="ctlab">アンケート 要検討（ほかの先生との差）</span>
+        <input type="range" id="ct1" min="0.5" max="3" step="0.1" value="${CT.surveyGap}"><b id="ct1v">${CT.surveyGap.toFixed(1)}</b><span class="ctu">以上低い</span></div>
       <div class="ctrow"><span class="ctlab">アンケート 維持</span>
         <input type="range" id="ct2" min="1" max="5" step="0.1" value="${CT.surveyGood}"><b id="ct2v">${CT.surveyGood.toFixed(1)}</b><span class="ctu">以上</span></div>
-      <div class="ctrow"><span class="ctlab">⑤が下から何段目まで要検討</span>
-        <input type="range" id="ct3" min="0" max="4" step="1" value="${CT.q5Bad}"><b id="ct3v">${['使わない','かえて欲しい','やや不満まで','ふつうまで','満足まで'][CT.q5Bad]}</b></div>
       <div class="ctrow"><span class="ctlab">成績 要検討</span>
         <input type="range" id="ct4" min="-40" max="-1" step="1" value="${CT.gradeBad}"><b id="ct4v">${CT.gradeBad}</b><span class="ctu">点以下</span></div>
       <div class="ctrow"><span class="ctlab">成績 維持</span>
@@ -3653,9 +3756,8 @@ function renderCompat(){
   const bind=(id,key,fmt)=>{const el=document.getElementById(id);if(!el)return;
     el.oninput=()=>{CT[key]=parseFloat(el.value);const v=document.getElementById(id+'v');if(v)v.textContent=fmt(CT[key]);};
     el.onchange=()=>{saveCT();computeCompat();renderBoard();renderCompat();};};
-  bind('ct1','surveyBad',v=>v.toFixed(1));
+  bind('ct1','surveyGap',v=>v.toFixed(1));
   bind('ct2','surveyGood',v=>v.toFixed(1));
-  bind('ct3','q5Bad',v=>['使わない','かえて欲しい','やや不満まで','ふつうまで','満足まで'][v]);
   bind('ct4','gradeBad',v=>String(v));
   bind('ct5','gradeGood',v=>'+'+v);
   const c6=document.getElementById('ct6'); if(c6)c6.onchange=()=>{CT.useYS=c6.checked;saveCT();computeCompat();renderBoard();renderCompat();};
@@ -3690,7 +3792,9 @@ function renderErrors(){
     return `<button class="fbtn ${errFilter===f[0]?'on':''}" data-f="${f[0]}">${f[1]}${n?`(${n})`:''}</button>`;}).join('');
   document.querySelectorAll('.fbtn').forEach(b=>b.onclick=()=>{errFilter=b.dataset.f;renderErrors();});
   const list=errors.filter(e=>errFilter==='all'||e.type===errFilter);
-  document.getElementById('errlist').innerHTML=list.map(e=>{
+  const ngN=Object.values(NGP).filter(x=>!x.off).length;
+  const ngBar=`<div class="cmpsrc">合わない先生の登録 ${ngN}件${ngMiss.length?`・<span style="color:var(--err)">名簿に見つからない ${ngMiss.length}件</span>`:''}　<button class="ctbtn" id="btnNG">見る・足す</button></div>`;
+  document.getElementById('errlist').innerHTML=ngBar+(list.map(e=>{
     const s=students[e.sid];
     if(e.type==='継続'){
       const cand=e.normal?`<div class="ecand">継続候補（通常授業の担当）: <b>${e.normal} 先生</b></div>`:'';
@@ -3704,7 +3808,8 @@ function renderErrors(){
     return `<div class="erow" data-p="${e.period}" data-kid="${e.kid}">
       <div class="etop"><span class="edot ${e.level}"></span><span class="eloc">${e.period} ${e.limitNo}限 ${tShort(e.teacherId)}先生</span></div>
       <div class="ewho2"><b>${s.name}</b> <span class="muted">${s.school}${s.grade}</span></div>
-      <div class="emsg">${e.msg}</div></div>`;}).join('')||'<div class="legend muted">この条件のイレギュラーはありません 🎉</div>';
+      <div class="emsg">${e.msg}</div></div>`;}).join('')||'<div class="legend muted">この条件のイレギュラーはありません 🎉</div>');
+  document.getElementById('btnNG').onclick=()=>openNG();
   document.querySelectorAll('.erow[data-kid],.eplace').forEach(r=>r.onclick=()=>{
     if(activePeriod!==r.dataset.p){activePeriod=r.dataset.p;renderAll();}
     setTimeout(()=>highlightKid(r.dataset.kid),40);});
@@ -4427,6 +4532,11 @@ const PEN={tray:1000,cap:1e6,adj:400,forbid:400,female:500,   // 女性希望 20
   ck6Color:40, ck6Short:4,
   trustPt:5, trustMax:30, trustSurvey:80,   // 前の学期に成績が上がった先生：1点につき5（30点まで）、アンケートも高ければ＋80（2026-12-22）
     // 小6（中学継続＝CK狙い）はなるべく強い先生：カラーの上から＋在籍の長い先生（軽め・2026-12-22）
+  /* 通常コマの継続（2026-12-26）：前の学期と同じ先生＝600、1学期長く続くごとに＋200（4学期で頭打ち）、
+     その先生のアンケートが高い（q1〜q5すべて満足以上）＝＋100。成績が大きく下がった・ほかの先生より評価が低い＝−150、
+     経験の浅い先生で直近のテストが40点未満＝−300（経験のある先生に変えてよい）。
+     trayPlaced：もう先生が入っていた子を待機に落とすのは、空欄だった子が残るより避ける */
+  prev:600,prevLong:200,prevMax:4,prevGood:100,prevBad:150,prevLow40:300,trayPlaced:500,
 trialNG:300,trialVet:120,trialSoft:60,trayPrio:600,staff4:1500,grpTray:2000,grpNoColor:80,
   /* スタッフに持たせたい順：中2キーパーソン → 中1キーパーソン → 中3 KK狙い。スタッフ以外はカラーの上から */
   prioBase:{kp2:180,kp1:150,kk:120}, prioColorRate:{yellow:0.25,blue:0.4,green:0.55,white:0.8}};
@@ -4442,12 +4552,18 @@ function prioAuto(){
     return ''; };
   const prio={}; Object.keys(students).forEach(sid=>prio[sid]=prioOf(sid));
   const TRUST=buildTrust().map;
+  contCache=null;
   /* 直近のテストが40点未満の科目（新人には持たせない） */
   let gsAll=null; try{gsAll=JSON.parse(LS.get('gradeTracker_v1')||'null');}catch(e){}
   const FLD={'英語':'eigo','数学':'sugaku','国語':'kokugo','理科':'rika','社会':'shakai'};
   const low40=k=>{ const f=FLD[core5(k.subject)], st=gsAll&&gsAll[k.sid]; if(!f||!st||!st.scores)return false;
     const sc=st.scores, ks=Object.keys(sc).filter(x=>typeof sc[x][f]==='number').sort((a,b)=>(sc[b].year-sc[a].year)||(sc[b].kai-sc[a].kai));
     return ks.length>0&&sc[ks[0]][f]<40; };
+  /* 通常：このコマを前の先生から変えたときの点数 {先生番号:点}。続いている学期が長いほど重い */
+  const contW={};
+  if(MODE==='tsu'){ const hi=surveyHighMap(), badOf=(sid,t)=>compatList.some(c=>c.level==='bad'&&c.sid===sid&&c.tid===t);
+    komas.forEach(k=>{ const c=contOf(k); if(!c)return; const w={};
+      Object.keys(c).forEach(t=>{ w[t]=PEN.prev+PEN.prevLong*(Math.min(c[t],PEN.prevMax)-1)+(hi[k.sid+'|'+t]?PEN.prevGood:0)-(badOf(k.sid,t)?PEN.prevBad:0)-(isNewbieLike(t)&&low40(k)?PEN.prevLow40:0); }); contW[k.kid]=w; }); }
   /* 名簿の通常の先生は苗字だけのことがある（在籍の先生は苗字が全員ちがう） */
   const bySur={}; teachers.forEach(t=>{ bySur[t.name.split(/[\s　]/)[0]]=t.id; bySur[t.name.replace(/[\s　]/g,'')]=t.id; });
   const normTid=n=>n?(bySur[String(n).replace(/[\s　]/g,'')]||bySur[String(n).split(/[\s　]/)[0]]||null):null;
@@ -4487,6 +4603,7 @@ function prioAuto(){
   }
   const shiftOK=(tid,k)=>{
     if(RETIRE.has(tid)||inGroup(tid,k.period,k.limitNo))return false;
+    if(k.sid&&ngOf(k.sid,tid))return false;   // 合わない先生には置かない
     if(MODE==='kou'&&STAFF.has(tid)){ const ss=staffSlots[tid+'|'+k.period]; if(ss) return ss.has(k.limitNo); }
     if(MODE==='kou') return kShiftKnown(tid)?kShiftHas(tid,k.period,k.limitNo):slotWorking(k.period,tid,k.limitNo);
     return shiftKnown(tid)?shiftHas(tid,k.period,k.limitNo,k.half||0):slotWorking(k.period,tid,k.limitNo);
@@ -4504,7 +4621,7 @@ function prioAuto(){
     const far=(x,y,gy)=>x==='小'&&(y==='高'||nG(gy)==='中3'); return far(ca,cb,B.grade)||far(cb,ca,A.grade); };
   /* 1コマを先生 tid に置いたときの、そのコマだけで決まる点数（席の取り合いは別に数える） */
   const solo=(k,tid)=>{
-    if(!tid)return PEN.tray+(prio[k.sid]&&(prio[k.sid]==='trial'||prio[k.sid]==='kk'||isEngMath(k))?PEN.trayPrio:0);   // 優先の子は待機に回さない
+    if(!tid)return PEN.tray+(prio[k.sid]&&(prio[k.sid]==='trial'||prio[k.sid]==='kk'||isEngMath(k))?PEN.trayPrio:0)+(MODE==='tsu'&&before[k.kid]?PEN.trayPlaced:0);   // 優先の子は待機に回さない
     let p=0; const s=students[k.sid];
     if(!shiftOK(tid,k)) p+=PEN.shift;   // シフトは変えられないので、勤務できない限には置かない（待機より重い）
     const f=forbidOf(tid,k); if(f===2)p+=PEN.forbid; else if(f===1)p+=PEN.weak;
@@ -4516,6 +4633,7 @@ function prioAuto(){
     if(NEWBIE.has(tid)&&!isNewbieFriendly(k.subject,s.grade))p+=PEN.newbie;
     if(isNewbieLike(tid)&&low40(k))p+=PEN.forbid;   // 直近40点未満の科目は経験の浅い先生に持たせない
     const nt=normTid(normalTeacher[k.sid+'|'+normSub(k.subject)]); if(nt&&nt!==tid)p+=PEN.contNormal;
+    const cw=contW[k.kid]; if(cw){ let mx=0; for(const t in cw)if(cw[t]>mx)mx=cw[t]; p+=mx-(cw[tid]||0); }   // 前の学期の先生（長いほど重い）
     const tr=TRUST[k.sid+'|'+core5(k.subject)];   // 成績が上がった先生がその限にいるなら、その先生に
     if(tr&&tr.tid!==tid&&shiftOK(tr.tid,k))p+=PEN.trustPt*Math.min(tr.d,PEN.trustMax)+(tr.sv?PEN.trustSurvey:0);
     const pr=prio[k.sid];
@@ -4754,6 +4872,10 @@ function openPrio(log){
        '<br>なるべく：同じ科目は同じ先生（通常の先生だとなおよい）／先生の科目兼任をしない／苦手(△)・学年差・新人の科目を避ける／スタッフは自分が担任の子'+
        '<br>体験生：スタッフかカラー（ホワイト以外）か下で印を付けた先生。小学生の女の子は女性のベテラン（在籍2学期以上）もよい。どれもいなければ男性より女性のベテラン。担当は1人にそろえる'+
        (MODE==='kou'?'<br>スタッフ（講習）：シフトの○ではなく、下の早番（1〜5限）・遅番（3〜8限）の中で、集団も入れて1日4コマまで。なるべく連続させる':'')+
+       '<br>合わない先生（アンケートで「かえて欲しい」・手の登録）：担当にしない。<b>'+Object.values(NGP).filter(x=>!x.off).length+'件</b>'+(ngMiss.length?'（ほかに名簿に見つからない '+ngMiss.length+'件）':'')+
+       (MODE==='tsu'?(()=>{ contCache=null; const has=komas.filter(k=>contOf(k)), long=has.filter(k=>Math.max(...Object.values(contOf(k)))>=2).length;
+         return '<br>前の学期と同じ先生にする：長く続いているほど強く、アンケートも高ければさらに。成績が大きく下がった・ほかの先生より評価が低い先生は弱め。'+
+           (contCache.terms.length?'使った名簿：'+esc(contCache.terms.join('・'))+'。前の担当がいるのは <b>'+has.length+'コマ</b>（2学期以上続いている '+long+'コマ）':'<b style="color:var(--err)">名簿の棚に、'+esc(contCache.now||'今の学期')+'より前の生徒名簿がありません</b>'); })():'')+
        (()=>{ const t=buildTrust(); return '<br>前の学期に成績が上がった子：なるべくその先生（上がった点が大きいほど強く、アンケートも高ければさらに）。'+(t.term?esc(t.term)+'：':'')+'<b>'+t.nUp+'件</b>（うちアンケートも高い '+t.nSv+'件）'; })()+
        '<br>小6（中学継続狙い）：なるべく強い先生（スタッフ→イエロー→ブルー→グリーン、在籍の長い先生）'+
        '<br>スタッフに持たせる順：体験生。スタッフの次はカラーの上（イエロー→ブルー→グリーン）から。</div>';

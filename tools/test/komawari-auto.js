@@ -18,6 +18,8 @@
      ・先の場面の試し（ここが落ちたら直す）：
          A. 次の学期の名簿が入っても、前の学期のテストは前の学期の担当に結びつくか
          B. 成績・アンケートのデータが無くても止まらずに組めるか
+         C. 通常の自動コマ組で、前の学期と同じ先生のコマが減らないか・合わない先生が担当にならないか
+            （--extra に名簿の棚 juku_roster_v1 と juku_roster_mark_v1 を入れたときだけ）
    ページのエラーか、先の場面の試しが1つでも落ちたら終了コード1。 */
 const path = require('path'), fs = require('fs'), cp = require('child_process');
 const PW = process.env.PLAYWRIGHT || '/home/claude/.npm-global/lib/node_modules/playwright';
@@ -116,6 +118,15 @@ function measure() {
   await sleep(1500); await p.reload(); await sleep(3000);
   const B = await p.evaluate(() => { try { if (MODE !== 'kou') switchMode('kou'); const log = prioAuto(); try { closeModal(); } catch (e) {} return { ok: true, tray: komas.filter(k => !k.teacherId).length }; } catch (e) { return { ok: false, err: String(e) }; } });
   out.scenarioB = B; if (!B.ok) fails.push('B：成績・アンケートが無いと止まる：' + B.err);
+
+  /* 先の場面 C：通常コマの継続。前の学期の生徒名簿が棚（--extra の juku_roster_v1）にあるときだけ。
+     自動コマ組をしても「前の学期と同じ先生」のコマが、押す前より減らないか／合わない先生が担当になっていないか */
+  await load(keys);
+  const C = await p.evaluate(() => { try { switchMode('tsu'); contCache = null; const has = komas.filter(k => contOf(k)); if (!has.length) return { skip: '前の学期の名簿が棚に無い' };
+    const same = () => komas.filter(k => { const c = contOf(k); return c && c[k.teacherId]; }).length;
+    const before = same(), tray0 = komas.filter(k => !k.teacherId).length; prioAuto(); try { closeModal(); } catch (e) {}
+    return { terms: contCache.terms, has: has.length, before, after: same(), tray: tray0 + '→' + komas.filter(k => !k.teacherId).length, ng: komas.filter(k => ngOf(k.sid, k.teacherId)).length, irregular: errors.length }; } catch (e) { return { err: String(e) }; } });
+  out.scenarioC = C; if (C.err) fails.push('C：通常の自動コマ組が止まる：' + C.err); else if (!C.skip) { if (C.after < C.before) fails.push('C：前の学期と同じ先生のコマが ' + C.before + '→' + C.after + ' に減った'); if (C.ng) fails.push('C：合わない先生が担当になっている'); }
 
   out.pageErrors = pageErrors; out.fails = fails;
   console.log(JSON.stringify(out, null, 1));
